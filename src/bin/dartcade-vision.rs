@@ -42,7 +42,7 @@ fn board_of(config: &Value) -> Result<(Board, Vec<(i32, i32)>), String> {
     if config["v"].as_i64() != Some(VERSION) {
         return Err(format!("config: protocol version {} wanted, got {}", VERSION, config["v"]));
     }
-    let cams = config["cameras"].as_array().ok_or("config: no cameras")?;
+    let cams = config["cameras"].as_array().filter(|c| !c.is_empty()).ok_or("config: no cameras")?;
     let mut cameras = Vec::new();
     let mut sizes = Vec::new();
     for (i, c) in cams.iter().enumerate() {
