@@ -79,6 +79,7 @@ fn apply(m: &[[f64; 3]; 3], x: f64, y: f64) -> (f64, f64) {
     )
 }
 
+#[allow(clippy::needless_range_loop)] // index math reads as the textbook formula
 fn invert(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     let c = |r: usize, k: usize| m[(r + 1) % 3][(k + 1) % 3] * m[(r + 2) % 3][(k + 2) % 3]
         - m[(r + 1) % 3][(k + 2) % 3] * m[(r + 2) % 3][(k + 1) % 3];

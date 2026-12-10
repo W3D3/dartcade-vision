@@ -12,7 +12,7 @@ board before the dart, and of the board after it. It returns:
 
 - `Outcome::Dart(Throw)`, with the tip in board units (bull at the origin, y up, r = 1 at the outer
   double wire), the `Segment` as dartcade scores it (`backend/src/shared/board.ts`), and how many
-  cameras agree on it.
+  cameras agree on it. A dart past the board (in the surround) is a miss: segment `M<n>`, 0 points.
 - `Outcome::Bounce` when the board changed but no camera saw a dart land.
 - `Outcome::Nothing`.
 
@@ -46,7 +46,9 @@ client on a runner without OpenCV, and attaches them to a release on a `v*` tag.
 cargo run --release --bin bench -- DATASET OUT [--go-junit GO_JUNIT] [--repeat N]
 ```
 
-This scores the detector on a labelled dartcade vision dataset. It prints the tallies and writes a
+This scores the detector on a labelled dartcade vision dataset. It scores darts labelled by tip or segment, misses, and
+changes labelled as no dart or a bounce-out (right when no dart is reported). It prints the tallies
+and writes a
 JUnit report (`OUT/junit.xml`, one test per dart) plus per-camera details (`OUT/darts.tsv`). With
 `--go-junit` it also lists the darts where it and the Go detector disagree. The dataset holds
 private camera images, so keep it and the report out of git.
