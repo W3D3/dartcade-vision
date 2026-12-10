@@ -1,0 +1,64 @@
+name: ci
+
+# dartcade-vision with OpenCV linked in statically, for every platform the bridge ships for. Each
+# binary is tested through the Go client on a runner without OpenCV installed. A v* tag attaches
+# them to a release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, name: linux-amd64 } # glibc 2.35: older than the Pi's Debian 12
+          - { runner: ubuntu-22.04-arm, name: linux-arm64 }
+          - { runner: macos-15-intel, name: darwin-amd64 }
+          - { runner: macos-15, name: darwin-arm64 }
+          - { runner: windows-2022, name: windows-amd64 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - uses: actions/cache@v4
+        with:
+          path: target/opencv-static-*
+          key: opencv-${{ matrix.name }}-${{ hashFiles('scripts/with-static-opencv.sh') }}
+      - name: libclang
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y libclang-dev
+                   echo "LIBCLANG_PATH=$(dirname "$(find /usr/lib -name 'libclang*.so*' | head -1)")" >> "$GITHUB_ENV" ;;
+            macOS) brew install llvm
+                   echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV" ;;
+            Windows) echo "LIBCLANG_PATH=C:/Program Files/LLVM/bin" >> "$GITHUB_ENV" ;;
+          esac
+      - name: build
+        run: |
+          scripts/with-static-opencv.sh cargo test --release --no-default-features
+          scripts/with-static-opencv.sh cargo build --release --no-default-features --bin dartcade-vision
+          ext=""; [[ $RUNNER_OS == Windows ]] && ext=.exe
+          mkdir -p dist && cp "target/release/dartcade-vision$ext" "dist/dartcade-vision-${{ matrix.name }}$ext"
+      - name: test through the Go client
+        run: |
+          bin=$PWD/dist/dartcade-vision-${{ matrix.name }}
+          [[ $RUNNER_OS == Windows ]] && bin=$(cygpath -m "$bin.exe")
+          cd go/detect && DARTCADE_VISION_BIN=$bin go test -count=1 -v ./...
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dartcade-vision-${{ matrix.name }}
+          path: dist/*
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

@@ -1,0 +1,5 @@
+.remember/
+result
+.direnv/
+/target
+/dist
