@@ -71,14 +71,19 @@ pub struct Camera {
     pub pixel_offset: f64,
     pub tip_dir: (f64, f64),
     pub board_px: f64,
-    board_roi: Rect,
-    board_mask: Mat,
+    watch_roi: Rect,
+    watch_mask: Mat,
     width: i32,
     height: i32,
     hough_threshold: i32,
     min_new_pixels: i32,
     min_contour_area: f64,
 }
+
+/// How far out from the centre a camera looks for darts, in board units (1 = the outer double
+/// wire): past the board, so a dart in the surround is a miss rather than nothing, and a dart's
+/// flight beyond the board still shapes its line. 1.6 to 2.0 bench the same on the vision dataset.
+const WATCH_RADIUS: f64 = 1.7;
 
 fn ring_points(r: f64, n: usize) -> impl Iterator<Item = BoardPoint> {
     (0..n).map(move |k| {
@@ -93,21 +98,28 @@ impl Camera {
             let p = h.to_image(b);
             (p.x - pixel_offset, p.y - pixel_offset)
         };
-        let ring: Vec<(f64, f64)> = ring_points(1.0, 20).map(px).collect();
-        let (ymin, ymax) = ring.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
-        let (xmin, xmax) = ring.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
-        let board_px = ymax - ymin;
+        let span = |r: f64| {
+            let ring: Vec<(f64, f64)> = ring_points(r, 20).map(px).collect();
+            let (ymin, ymax) = ring.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+            let (xmin, xmax) = ring.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
+            (xmin, xmax, ymin, ymax)
+        };
+        let board_px = {
+            let (_, _, ymin, ymax) = span(1.0);
+            ymax - ymin
+        };
+        let (xmin, xmax, ymin, ymax) = span(WATCH_RADIUS);
         let frame = Rect::new(0, 0, width, height);
-        let board_roi = rect_and(
+        let watch_roi = rect_and(
             Rect::new(xmin.floor() as i32, ymin.floor() as i32, (xmax - xmin).ceil() as i32 + 1, (ymax - ymin).ceil() as i32 + 1),
             frame,
         );
 
-        let mut board_mask = Mat::zeros(height, width, core::CV_8UC1)?.to_mat()?;
+        let mut watch_mask = Mat::zeros(height, width, core::CV_8UC1)?.to_mat()?;
         let outline: Vector<Point> =
-            ring_points(1.0, 72).map(px).map(|(x, y)| Point::new(x.round() as i32, y.round() as i32)).collect();
+            ring_points(WATCH_RADIUS, 72).map(px).map(|(x, y)| Point::new(x.round() as i32, y.round() as i32)).collect();
         let polys: Vector<Vector<Point>> = std::iter::once(outline).collect();
-        imgproc::fill_poly_def(&mut board_mask, &polys, Scalar::all(255.0))?;
+        imgproc::fill_poly_def(&mut watch_mask, &polys, Scalar::all(255.0))?;
 
         let tip_dir = estimate_tip_dir(&px, width, height)?;
         // Integer thresholds truncate toward zero; the contour area does not.
@@ -117,8 +129,8 @@ impl Camera {
             pixel_offset,
             tip_dir,
             board_px,
-            board_roi,
-            board_mask,
+            watch_roi,
+            watch_mask,
             width,
             height,
             hough_threshold: (s * 16.0) as i32,
@@ -315,7 +327,7 @@ impl Camera {
         let (mut a, mut b) = (Mat::default(), Mat::default());
         imgproc::resize(before, &mut a, small, 0.0, 0.0, imgproc::INTER_LINEAR)?;
         imgproc::resize(after, &mut b, small, 0.0, 0.0, imgproc::INTER_LINEAR)?;
-        let roi = Rect::new(self.board_roi.x / s, self.board_roi.y / s, self.board_roi.width / s, self.board_roi.height / s);
+        let roi = Rect::new(self.watch_roi.x / s, self.watch_roi.y / s, self.watch_roi.width / s, self.watch_roi.height / s);
         let roi = rect_and(roi, Rect::new(0, 0, small.width, small.height));
         let mask = frame_diff(&crop(&a, roi)?, &crop(&b, roi)?, p.motion_kernel, p.motion_threshold, TipEdge::Bottom, 0.0)?;
         let Some(r) = find_roi(&mask)? else { return Ok(None) };
@@ -351,7 +363,7 @@ impl Camera {
         let new = crop(&new_full, roi)?;
         let old = diff(&crop(p_frame, abs)?, &crop(r_frame, abs)?)?;
         let all = diff(&crop(p_frame, abs)?, &crop(f_frame, abs)?)?;
-        let board = crop(&self.board_mask, abs)?;
+        let watched = crop(&self.watch_mask, abs)?;
 
         let and = |a: &Mat, b: &Mat| -> Result<Mat> {
             let mut o = Mat::default();
@@ -366,8 +378,8 @@ impl Camera {
         let vanished = and(&old, &not(&all)?)?;
         let m_new = and(&new, &not(&old)?)?;
         let overlap = and(&and(&new, &old)?, &all)?;
-        read.removed_px = core::count_non_zero(&and(&vanished, &board)?)?;
-        read.added_px = core::count_non_zero(&and(&m_new, &board)?)?;
+        read.removed_px = core::count_non_zero(&and(&vanished, &watched)?)?;
+        read.added_px = core::count_non_zero(&and(&m_new, &watched)?)?;
 
         let d = self.tip_dir;
         let dot = |t: (f64, f64)| d.0 * t.0 + d.1 * t.1;

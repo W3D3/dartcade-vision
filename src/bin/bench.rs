@@ -75,6 +75,21 @@ struct Dart {
     detail: String,
 }
 
+/// The label kinds scored: a dart placed by its tip or by its segment, a dart that missed the
+/// board, and changes that are no dart (nothing new, or a dart that fell out).
+const KINDS: [&str; 5] = ["tip", "segment", "miss", "nodart", "bounce"];
+
+/// A miss scores nothing wherever it is, so any miss matches a miss.
+fn right(kind: &str, label: &str, detected: Option<&str>) -> bool {
+    let miss = |s: &str| s.starts_with('M');
+    match (kind, detected) {
+        ("nodart" | "bounce", d) => d.is_none(),
+        (_, None) => false,
+        ("miss", Some(d)) => miss(d),
+        (_, Some(d)) => d == label || (miss(d) && miss(label)),
+    }
+}
+
 fn quantile(v: &[f64], p: f64) -> f64 {
     let mut e = v.to_vec();
     e.sort_by(f64::total_cmp);
@@ -128,10 +143,10 @@ fn main() {
     for (i, rec) in records.iter().enumerate() {
         let label = &rec.json["label"];
         let kind = label["kind"].as_str().unwrap_or("");
-        if kind != "tip" && kind != "segment" {
+        if !KINDS.contains(&kind) {
             continue;
         }
-        let label_seg = label["segment"].as_str().unwrap_or("").to_string();
+        let label_seg = label["segment"].as_str().unwrap_or(kind).to_string();
         let label_tip = point(&label["tip"]);
 
         // The visit's empty board: walk back while index keeps falling within a minute.
@@ -183,7 +198,7 @@ fn main() {
         darts.push(Dart {
             name: format!("{} {}", rec.id, label_seg),
             kind: kind.to_string(),
-            right: detected.as_deref() == Some(label_seg.as_str()),
+            right: right(kind, &label_seg, detected.as_deref()),
             found,
             detected,
             err_mm,
@@ -192,7 +207,7 @@ fn main() {
         });
     }
 
-    for kind in ["tip", "segment"] {
+    for kind in KINDS {
         let set: Vec<&Dart> = darts.iter().filter(|d| d.kind == kind).collect();
         if !set.is_empty() {
             println!("{kind:<12} {}", tally(&set));
