@@ -66,8 +66,9 @@ export OPENCV_DISABLE_PROBES=pkg_config,cmake,vcpkg_cmake,vcpkg
 
 case $os in
   # libstdc++ in too, so only glibc is left to the system (built on an old glibc)
-  # (rustc links with -nodefaultlibs, so -static-libstdc++ alone has no effect)
-  linux) export CXXSTDLIB="" RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-Bstatic -C link-arg=-lstdc++ -C link-arg=-Wl,-Bdynamic" ;;
+  # (rustc links with -nodefaultlibs, so -static-libstdc++ alone has no effect; libgcc has the
+  # outline atomics libstdc++ calls on arm64)
+  linux) export CXXSTDLIB="" RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-Bstatic -C link-arg=-lstdc++ -C link-arg=-lgcc -C link-arg=-Wl,-Bdynamic" ;;
   windows) export OPENCV_MSVC_CRT=static RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" ;;
 esac
 exec "$@"
