@@ -5,6 +5,7 @@ package detect
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -236,6 +237,10 @@ func Calibrate(bin string, cams []CalibrateCamera, rings Rings, fitRings bool) (
 		}
 	}()
 	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
+		return nil, rings, fmt.Errorf("calibrate: %w: %s", err, bytes.TrimSpace(exit.Stderr))
+	}
 	if err != nil {
 		return nil, rings, fmt.Errorf("calibrate: %w", err)
 	}

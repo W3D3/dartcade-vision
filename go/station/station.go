@@ -390,6 +390,9 @@ func (s *Station) calibrateOne(w http.ResponseWriter, i int, cam detect.Calibrat
 	s.mu.Unlock()
 	fits, _, err := detect.Calibrate(s.tuning.Detector, []detect.CalibrateCamera{cam}, detect.Rings(rings), false)
 	if err != nil {
+		s.mu.Lock()
+		s.note(fmt.Sprintf("camera %d: calibration failed: %s", i, err))
+		s.mu.Unlock()
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

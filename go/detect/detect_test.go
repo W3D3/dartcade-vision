@@ -4,6 +4,8 @@ import (
 	"image"
 	"math"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -176,5 +178,19 @@ func TestCalibrateFindsTheBoardFromAClickOnThe20(t *testing.T) {
 	}
 	if _, _, err := Calibrate(bin, cams, regulation, true); err == nil || !strings.Contains(err.Error(), "camera 2") {
 		t.Errorf("fitting rings with an uncalibrated camera: err = %v", err)
+	}
+}
+
+func TestCalibrateSaysWhatTheBinaryPrinted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake binary is a shell script")
+	}
+	bin := filepath.Join(t.TempDir(), "dartcade-vision")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat > /dev/null\necho 'out of memory' >&2\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	frame := image.NewGray(image.Rect(0, 0, 4, 4))
+	if _, _, err := Calibrate(bin, []CalibrateCamera{{Frame: frame, Twenty: &Point{1, 1}}}, Rings{}, false); err == nil || !strings.HasSuffix(err.Error(), ": out of memory") {
+		t.Fatalf("err = %v", err)
 	}
 }
