@@ -34,6 +34,11 @@ impl Rings {
             double_inner: f("outer", r.double_inner),
         }
     }
+
+    /// As dartcade's rings JSON, the inverse of `from_dartcade`.
+    pub fn to_dartcade(&self) -> serde_json::Value {
+        serde_json::json!({"bull50": self.bull50, "bull25": self.bull25, "single": self.treble_inner, "treble": self.treble_outer, "outer": self.double_inner})
+    }
 }
 
 /// The numbers from 3 o'clock, clockwise.
