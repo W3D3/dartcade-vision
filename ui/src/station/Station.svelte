@@ -83,7 +83,7 @@
       }
       mode = { kind: 'finding', cam }
       const r = await post('/api/calibrate', Anything, { cam, clicks })
-      if (!r.ok) outcomes[cam] = { kind: 'failed', message: r.error }
+      if (!r.ok) outcomes[cam] = { kind: 'failed', message: refusalOf(r)?.error ?? r.error }
     } else if (mode.kind === 'twenty' && mode.cam === cam) {
       mode = { kind: 'finding', cam }
       const r = await post('/api/autocalibrate', Anything, { cam, twenty: p })

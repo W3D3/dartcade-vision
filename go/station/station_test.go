@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -56,12 +57,36 @@ func TestStationScoresAndRecordsADart(t *testing.T) {
 	go func() { st.Run(ctx, 20*time.Millisecond); close(ran) }()
 	t.Cleanup(func() { cancel(); <-ran; data.Wait() }) // before the temp dir goes
 
+	for _, c := range cams { // calibrating needs a frame
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if img, _ := c.Latest(); img != nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no frame")
+			}
+		}
+	}
 	for i, rc := range rig {
 		var clicks []vision.Point
 		for _, p := range vision.CalibrationPoints() {
 			clicks = append(clicks, rc.Board.Apply(p))
 		}
 		post(t, srv.URL+"/api/calibrate", map[string]any{"cam": i, "clicks": clicks})
+	}
+	if cal, _ := vision.LoadCalibration(filepath.Join(dir, "state", "vision.json")); len(cal.Cameras) != 3 || cal.Cameras[2].ErrorPx > 1e-6 || cal.Cameras[2].Edges != 0 {
+		t.Errorf("calibrated by hand: %+v", cal.Cameras)
+	}
+	// Fit board: the rings measured and every camera refitted on the board's edges
+	post(t, srv.URL+"/api/fit-board", nil)
+	if cal, _ := vision.LoadCalibration(filepath.Join(dir, "state", "vision.json")); cal.Rings == nil || math.Abs(cal.Rings.Treble-vision.StandardRings.Treble)*vision.MMPerUnit > 1 {
+		t.Errorf("fitted rings %+v", cal.Rings)
+	} else {
+		for i, cc := range cal.Cameras {
+			if off := errorAgainst(cc.Board, rig[i].Project); cc.Edges == 0 || off > 1.5 {
+				t.Errorf("camera %d refitted on %d edges, %.2f px off", i, cc.Edges, off)
+			}
+		}
 	}
 	type state struct {
 		Phase   string      `json:"phase"`
@@ -87,7 +112,7 @@ func TestStationScoresAndRecordsADart(t *testing.T) {
 		return state{}
 	}
 	s := waitFor("the empty board", func(s state) bool { return s.Phase == "ready: throw" })
-	if !s.Cams[2].Calibrated || s.Cams[2].ErrorPx > 1e-6 {
+	if !s.Cams[2].Calibrated {
 		t.Errorf("camera 2: %+v", s.Cams[2])
 	}
 
@@ -235,7 +260,7 @@ func TestStationAutoCalibrates(t *testing.T) {
 	}
 	data, _ := OpenDataset("")
 	calPath := filepath.Join(t.TempDir(), "vision.json")
-	st, err := NewStation([]*vision.Camera{cam}, calPath, data, Tuning{Detector: "dartcade-vision"})
+	st, err := NewStation([]*vision.Camera{cam}, calPath, data, Tuning{Detector: detectorBin(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

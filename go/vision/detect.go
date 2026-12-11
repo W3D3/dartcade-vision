@@ -330,11 +330,3 @@ func absDiff(a, b uint8) uint8 {
 	}
 	return b - a
 }
-
-func median(v []float64) float64 {
-	s := slices.Sorted(slices.Values(v))
-	if len(s)%2 == 1 {
-		return s[len(s)/2]
-	}
-	return (s[len(s)/2-1] + s[len(s)/2]) / 2
-}

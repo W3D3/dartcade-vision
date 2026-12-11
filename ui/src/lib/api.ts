@@ -103,7 +103,7 @@ export const StationState = z.object({
 })
 export type StationState = z.infer<typeof StationState>
 
-// What /api/autocalibrate answers when it refuses a fit (422)
+// What /api/calibrate and /api/autocalibrate answer when they refuse a fit (422)
 const Refusal = z.object({ error: z.string(), edges: z.number(), errorPx: z.number() })
 export type Refusal = z.infer<typeof Refusal>
 
@@ -142,7 +142,7 @@ export const post = <T>(path: string, schema: z.ZodMiniType<T>, body?: unknown) 
 
 export const Anything = z.unknown()
 
-// The refusal's details, when a failed autocalibration says what it found
+// The refusal's details, when a failed calibration says what it found
 export function refusalOf(r: Result<unknown>): Refusal | null {
   if (r.ok || r.status !== 422) return null
   const parsed = Refusal.safeParse(r.body)

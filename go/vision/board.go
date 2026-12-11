@@ -14,7 +14,7 @@ type Point struct{ X, Y float64 }
 // bull's, the outer bull's, the treble's inner and outer, and the double's inner. Boards differ by a
 // few millimetres from the regulation sizes (the owner's treble wires sit at 96.6 and 107.1 mm, not 99
 // and 107), and scoring by the wrong ones puts darts by a ring in the wrong bed, so each board's are
-// measured (FitRings) and kept with its calibration.
+// measured (by dartcade-vision) and kept with its calibration.
 type Rings struct {
 	Bull50 float64 `json:"bull50"`
 	Bull25 float64 `json:"bull25"`
