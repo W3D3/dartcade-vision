@@ -77,12 +77,17 @@ func (rs Rings) SegmentAt(p Point) Segment {
 	}
 }
 
-// Dart is a dart that landed: its segment, its score and its tip.
+// Dart is a dart that landed: its segment, its score and its tip. A bounce-out (Bounced) is a dart
+// of the visit too, with no tip.
 type Dart struct {
 	Segment Segment `json:"segment"`
 	Score   int     `json:"score"`
 	Tip     Point   `json:"tip"`
+	Bounced bool    `json:"bounced,omitempty"`
 }
+
+// BounceOut is a dart that hit the board and fell out: a miss that scores nothing.
+var BounceOut = Dart{Segment: Segment{Name: "Miss", Bed: "Outside"}, Bounced: true}
 
 // DartAt is the dart that landed at p.
 func (rs Rings) DartAt(p Point) Dart {

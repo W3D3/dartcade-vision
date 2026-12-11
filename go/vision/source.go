@@ -13,7 +13,8 @@ type Source interface {
 	Run(ctx context.Context, out chan<- []Event) error
 }
 
-// CameraSource scores darts from camera shots with a Tracker.
+// CameraSource scores darts from camera shots with a Tracker. Each batch ends with MotionChanged
+// when the tracker's Motion changed with that shot, starting with the first shot.
 type CameraSource struct {
 	Shots   Shots
 	Tracker *Tracker
@@ -21,6 +22,7 @@ type CameraSource struct {
 
 func (c CameraSource) Run(ctx context.Context, out chan<- []Event) error {
 	defer close(out)
+	var motion Motion
 	for ctx.Err() == nil {
 		s, err := c.Shots.Next()
 		if errors.Is(err, io.EOF) {
@@ -29,7 +31,12 @@ func (c CameraSource) Run(ctx context.Context, out chan<- []Event) error {
 		if err != nil {
 			return err
 		}
-		if evs := c.Tracker.Step(s); len(evs) > 0 {
+		evs := c.Tracker.Step(s)
+		if m := c.Tracker.Motion(); m != motion {
+			motion = m
+			evs = append(evs, Event{Kind: MotionChanged, At: s.At, Motion: m})
+		}
+		if len(evs) > 0 {
 			select {
 			case out <- evs:
 			case <-ctx.Done():

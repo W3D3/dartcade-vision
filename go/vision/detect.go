@@ -21,7 +21,7 @@ type Detector struct {
 	bin       string
 	ext       *detect.Detector
 	// Locator, when set, locates darts in Locate's place.
-	Locator func(before, after, empty []*image.Gray) (Point, []Sighting, bool)
+	Locator func(before, after, empty []*image.Gray) (Point, []Sighting, Outcome)
 	// Fail, when set, is told why the binary couldn't locate a dart.
 	Fail func(error)
 }
@@ -89,10 +89,20 @@ func (d *Detector) regionOf(cam int, img *image.Gray) []bool {
 	return d.region[cam]
 }
 
+// Outcome is what Locate found between two boards: a dart that landed, a bounce-out (the board
+// changed but no camera saw a dart land), or nothing.
+type Outcome string
+
+const (
+	Landed  Outcome = "dart"
+	Bounced Outcome = "bounce"
+	Nothing Outcome = "none"
+)
+
 // Locate is where the dart that appeared between before and after landed, and each camera's view
 // of it, as the dartcade-vision binary finds them. empty is the board before the visit's first
 // dart (nil: not known). The binary starts on the first dart: its frames give the cameras' sizes.
-func (d *Detector) Locate(before, after, empty []*image.Gray) (Point, []Sighting, bool) {
+func (d *Detector) Locate(before, after, empty []*image.Gray) (Point, []Sighting, Outcome) {
 	if d.Locator != nil {
 		return d.Locator(before, after, empty)
 	}
@@ -106,7 +116,7 @@ func (d *Detector) Locate(before, after, empty []*image.Gray) (Point, []Sighting
 		if d.ext, err = detect.Start(d.bin, cams, detect.Rings(d.Rings)); err != nil {
 			d.ext = nil
 			d.fail(err)
-			return Point{}, nil, false
+			return Point{}, nil, Nothing
 		}
 	}
 	r, err := d.ext.Locate(empty, before, after)
@@ -115,7 +125,7 @@ func (d *Detector) Locate(before, after, empty []*image.Gray) (Point, []Sighting
 			d.Close()
 		}
 		d.fail(err)
-		return Point{}, nil, false
+		return Point{}, nil, Nothing
 	}
 	var seen []Sighting
 	for i, c := range r.Cameras {
@@ -129,7 +139,7 @@ func (d *Detector) Locate(before, after, empty []*image.Gray) (Point, []Sighting
 		seen = append(seen, s)
 	}
 	slog.Info("dartcade-vision", "result", r.Result, "segment", r.Segment.Name, "agreement", r.Agreement)
-	return Point{r.Tip.X, r.Tip.Y}, seen, r.Result == "dart"
+	return Point{r.Tip.X, r.Tip.Y}, seen, Outcome(r.Result)
 }
 
 func (d *Detector) fail(err error) {
@@ -186,7 +196,12 @@ func (d *Detector) Empty(empty, now []*image.Gray) bool {
 // It runs on every shot while a late camera is waited for, so it only counts (no blob search: on
 // the owner's Pi that made the tracker fall behind its 30 shots a second).
 func (d *Detector) Unseen(before, after []*image.Gray) int {
-	n := 0
+	return len(after) - len(d.Seeing(before, after))
+}
+
+// Seeing is the cameras that see a dart's worth of changed pixels between before and after.
+func (d *Detector) Seeing(before, after []*image.Gray) []int {
+	var cams []int
 	for cam := range after {
 		region, changed := d.regionOf(cam, after[cam]), 0
 		for i, v := range after[cam].Pix {
@@ -194,11 +209,11 @@ func (d *Detector) Unseen(before, after []*image.Gray) int {
 				changed++
 			}
 		}
-		if changed < minDartBlob(after[cam]) {
-			n++
+		if changed >= minDartBlob(after[cam]) {
+			cams = append(cams, cam)
 		}
 	}
-	return n
+	return cams
 }
 
 // Removed reports whether the change from before to after took something away: in most of the
