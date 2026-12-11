@@ -1,5 +1,6 @@
 //! Dart detection for dartcade: from calibrated camera frames to where a dart landed.
 
+pub mod calibrate;
 pub mod detect;
 pub mod election;
 pub mod geometry;
