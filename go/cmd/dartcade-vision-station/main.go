@@ -61,8 +61,10 @@ func runStation(args []string) {
 	threshold := fs.Int("threshold", 25, "Gray levels a pixel must change by to count as changed")
 	motion := fs.Float64("motion", 0.2, "Percent of the board's pixels that must change between two shots for something to have moved")
 	detector := fs.String("detector", "", "Path of the dartcade-vision binary (default: next to this one, else on the PATH)")
-	synthetic := fs.Bool("synthetic", false, "Three made-up cameras instead of the real ones, a dart landing every few seconds")
+	synthetic := fs.Bool("synthetic", false, "Three made-up cameras instead of the real ones, a dart landing every few seconds; their calibration is temporary unless --calibration is given")
 	fs.Parse(args)
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -75,8 +77,21 @@ func runStation(args []string) {
 	var devs []vision.Device
 	var cams []*vision.Camera
 	if *synthetic {
+		if set["list"] || set["cameras"] {
+			fatal("--synthetic makes up its own cameras: drop --list and --cameras")
+		}
+		if !set["calibration"] { // made-up cameras must not overwrite the real board's calibration
+			dir, err := os.MkdirTemp("", "dartcade-vision-station-")
+			if err != nil {
+				fatal("making a directory for the synthetic calibration", "err", err)
+			}
+			defer os.RemoveAll(dir)
+			*calPath = filepath.Join(dir, "vision.json")
+		}
+		if !set["motion"] {
+			tuning.MotionShare = 0.0005 // a synthetic dart is thinner than a real one
+		}
 		cams, *noLock = synthCameras(ctx, s), true
-		tuning.MotionShare = 0.0005 // a synthetic dart is thinner than a real one
 	} else {
 		var err error
 		if devs, err = vision.ListDevices(ctx); err != nil {
