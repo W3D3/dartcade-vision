@@ -107,6 +107,7 @@ jobs:
   # The detector and the calibration scored on the labelled vision dataset, a release asset. On a
   # pull request the scores are compared with the base's (from its own run of this job), and one
   # comment, kept up to date, says whether it got better and lists the darts that broke or got fixed.
+  # The artifact holds a page of the darts the recorded calibration's run got wrong.
   bench:
     runs-on: ubuntu-22.04
     permissions:
@@ -122,6 +123,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: go/go.sum
       - uses: actions/cache@v4
         with:
           path: target/opencv-static-*
@@ -170,6 +180,11 @@ jobs:
             echo -e "\`\`\`\n</details>"
           } > bench/report.md
           cat bench/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: page of the wrong darts
+        if: ${{ !cancelled() }}
+        run: |
+          (cd ui && npm ci && npm run build)
+          cd go && go run ./cmd/dartcade-vision-station report ../bench/recorded ../bench/recorded/page
       - name: comment
         if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: |

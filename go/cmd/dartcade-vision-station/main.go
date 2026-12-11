@@ -1,7 +1,8 @@
 // Command dartcade-vision-station is the station: the board's cameras, their calibration, the
 // tracker and a local page to watch what it scores, label it, and record a dataset. It needs the
 // cameras to itself: nothing else may hold them. `dartcade-vision-station label DIR` is a page to
-// label a recorded dataset.
+// label a recorded dataset. `dartcade-vision-station report BENCH_OUT DIR` writes a page of the
+// darts the bench got wrong.
 package main
 
 import (
@@ -27,6 +28,16 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "label" {
 		runLabel(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "report" {
+		if len(os.Args) != 4 {
+			fatal("usage: dartcade-vision-station report BENCH_OUT DIR")
+		}
+		if err := station.WriteReport(os.Args[2], os.Args[3]); err != nil {
+			fatal("writing the report", "err", err)
+		}
+		slog.Info("report written", "page", filepath.Join(os.Args[3], "index.html"))
 		return
 	}
 	runStation(os.Args[1:])

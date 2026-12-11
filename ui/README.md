@@ -1,8 +1,9 @@
 # Station pages
 
 The pages of `dartcade-vision-station`: the station (`station.html`: cameras, calibration, live
-darts, labelling) and the labeller (`label.html`, `dartcade-vision-station label DIR`). Svelte 5,
-Vite, Tailwind and TypeScript, with dartcade's colours and fonts.
+darts, labelling), the labeller (`label.html`, `dartcade-vision-station label DIR`) and the bench
+report (`src/report`, `dartcade-vision-station report BENCH_OUT DIR`). Svelte 5, Vite, Tailwind and
+TypeScript, with dartcade's colours and fonts.
 
 The pages are built into `go/station/ui/` and embedded in the station with `go:embed`. The build
 isn't committed: build the pages before the station, as CI does. A station built without them

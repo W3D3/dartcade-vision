@@ -174,8 +174,11 @@ cargo run --release --bin bench -- vision-dataset bench-out
 - `--against JUNIT` compares with an earlier run's report, in `OUT/against.md`: both scores, the
   darts that fail now but were right then, and the ones fixed.
 
-It prints the tallies and writes a JUnit report (`OUT/junit.xml`, one test per dart) and each
-camera's reads (`OUT/darts.tsv`).
+It prints the tallies and writes a JUnit report (`OUT/junit.xml`, one test per dart), each
+camera's reads (`OUT/darts.tsv`) and the wrong darts (`OUT/report.json`). With the pages built,
+`dartcade-vision-station report OUT DIR` (in `go/`) turns those into `DIR/index.html`, a page of each
+wrong dart's board view and frames, with the label's tip, the detector's and each camera's; open it
+from disk. CI puts the page for the recorded calibration in the `bench` artifact, at `recorded/page`.
 
 CI runs it twice on every push, with the recorded calibration and with one made anew, and fails
 below 84 %. The tallies go in the run's summary. On a pull request it compares both runs with the
