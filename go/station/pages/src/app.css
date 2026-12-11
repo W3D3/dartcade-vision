@@ -1,0 +1,107 @@
+@import 'tailwindcss';
+
+/* The fonts and the colours of backend/frontend (src/app.css, src/assets/fonts.css), the few this tool uses */
+@font-face {
+  font-family: 'Instrument Sans';
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('./fonts/instrument-sans-latin-variable.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Barlow Condensed';
+  font-weight: 700;
+  font-display: swap;
+  src: url('./fonts/barlow-condensed-latin-700.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('./fonts/jetbrains-mono-latin-variable.woff2') format('woff2');
+}
+
+@theme {
+  --font-sans: 'Instrument Sans', system-ui, sans-serif;
+  --font-display: 'Barlow Condensed', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  --color-bg: #0f100e;
+  --color-bg-deep: #0a0b09;
+  --color-surface-panel: #151713;
+  --color-surface-inset: #1f221c;
+  --color-surface-chip: #242820;
+  --color-surface-hover: #262a22;
+  --color-line: #2a2d27;
+  --color-line-2: #2e322b;
+  --color-line-chip: #3a3e36;
+  --color-text: #efeee6;
+  --color-text-muted: #a3a498;
+  --color-text-dim: #8f9085;
+  --color-accent: #c6f24e;
+  --color-accent-hover: #dcff7a;
+  --color-accent-fg: #0f100e;
+  --color-accent-tint: #2b3417;
+  --color-accent-line: #44521f;
+  --color-live: #ff5a4f;
+  --color-danger-text: #ff7a70;
+  --color-danger-line: #4a2e2b;
+  --color-live-soft: #3a1a17;
+  --color-warn: #e6cf7a;
+  --color-warn-soft: #24210f;
+  --color-warn-line: #8a7a3a;
+  --color-ice: #9ec8ff;
+  --color-ice-soft: #17202e;
+
+  --radius-chip: 6px;
+  --radius-card: 14px;
+
+  --animate-skeleton: skeleton-pulse 1.6s ease-in-out infinite;
+  @keyframes skeleton-pulse {
+    50% {
+      opacity: 0.4;
+    }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    background: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+  input::placeholder {
+    color: #7d7f74;
+  }
+}
+
+/* A panel card, as backend/frontend's */
+@utility card {
+  @apply rounded-card border border-line-2 bg-surface-panel;
+}
+
+/* A button: quiet by default, btn-primary for the one action a screen leads with */
+@utility btn {
+  @apply inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line-chip bg-surface-chip px-3 text-sm font-medium whitespace-nowrap text-text transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50;
+}
+@utility btn-primary {
+  @apply border-accent bg-accent text-accent-fg hover:bg-accent-hover;
+}
+@utility btn-sm {
+  @apply h-7 rounded-md px-2 text-xs;
+}
+
+@utility kbd {
+  @apply inline-flex min-w-5 items-center justify-center rounded border border-line-chip bg-surface-inset px-1 font-mono text-xs text-text-muted;
+}
+
+/* The marks drawn over the images, hidden with h */
+.nomarks canvas.marks {
+  opacity: 0;
+}

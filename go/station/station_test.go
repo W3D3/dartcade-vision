@@ -1,0 +1,271 @@
+package vision
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// The prototype as on a board, with synthetic frames streamed in place of ffmpeg's: calibrate each
+// camera through the page's API, throw a dart, see it on the page, label it, find its recording.
+func TestStationScoresAndRecordsADart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rig := SynthRig(320, 180)
+	var darts atomic.Pointer[[]SynthDart]
+	darts.Store(&[]SynthDart{})
+	cams := make([]*Camera, len(rig))
+	for i, rc := range rig {
+		cams[i] = newCamera(Device{Name: fmt.Sprint("cam", i), Input: fmt.Sprint("cam", i)}, Size{320, 180, 30})
+		r, w := io.Pipe()
+		go cams[i].read(r)
+		go func() {
+			rng := rand.New(rand.NewPCG(uint64(i), 9))
+			for ctx.Err() == nil {
+				w.Write(rc.Render(*darts.Load(), 1, 2, rng).Pix)
+				time.Sleep(10 * time.Millisecond)
+			}
+			w.Close()
+		}()
+	}
+	dir := t.TempDir()
+	data, err := OpenDataset(filepath.Join(dir, "rec"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// At 320×180 a dart is a smaller share of the board than at 720p, where the default is set
+	st, err := NewStation(cams, filepath.Join(dir, "state", "vision.json"), data, Tuning{MotionShare: 0.0005}) // a state dir not made yet
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(st.Handler())
+	defer srv.Close()
+	ran := make(chan struct{})
+	go func() { st.Run(ctx, 20*time.Millisecond); close(ran) }()
+	t.Cleanup(func() { cancel(); <-ran; data.Wait() }) // before the temp dir goes
+
+	for i, rc := range rig {
+		var clicks []Point
+		for _, p := range CalibrationPoints() {
+			clicks = append(clicks, rc.Board.Apply(p))
+		}
+		post(t, srv.URL+"/api/calibrate", map[string]any{"cam": i, "clicks": clicks})
+	}
+	type state struct {
+		Phase   string      `json:"phase"`
+		Records []Record    `json:"records"`
+		Visit   []VisitDart `json:"visit"`
+		Cams    []camState  `json:"cams"`
+	}
+	waitFor := func(what string, ok func(state) bool) state {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			var s state
+			res, err := http.Get(srv.URL + "/api/state")
+			if err != nil {
+				t.Fatal(err)
+			}
+			json.NewDecoder(res.Body).Decode(&s)
+			res.Body.Close()
+			if ok(s) {
+				return s
+			}
+		}
+		t.Fatalf("timed out waiting for %s", what)
+		return state{}
+	}
+	s := waitFor("the empty board", func(s state) bool { return s.Phase == "ready: throw" })
+	if !s.Cams[2].Calibrated || s.Cams[2].ErrorPx > 1e-6 {
+		t.Errorf("camera 2: %+v", s.Cams[2])
+	}
+
+	tip := Point{0.02, 0.6}
+	darts.Store(&[]SynthDart{{Tip: tip}})
+	s = waitFor("the dart", func(s state) bool { return len(s.Records) == 1 })
+	if d := s.Records[0].Detected; d == nil || d.Segment != "T20" || len(d.Sightings) != 3 {
+		t.Errorf("dart %+v", d)
+	}
+	darts.Store(&[]SynthDart{{Tip: tip}, {Tip: Point{-0.789, -0.573}, Turn: 0.2}})
+	s = waitFor("the second dart", func(s state) bool { return len(s.Records) == 2 })
+	// Newest first
+	if d := s.Records[0].Detected; d == nil || d.Segment != "D16" || s.Records[0].Index != 1 {
+		t.Errorf("second dart %+v", s.Records[0])
+	}
+
+	if len(s.Visit) != 2 || s.Visit[0].Segment != "T20" || s.Visit[0].Score != 60 || s.Visit[1].Segment != "D16" || s.Visit[1].Score != 32 || s.Visit[0].Confidence == "" { // the level itself: TestAssessConfidence
+		t.Errorf("scoreboard %+v", s.Visit)
+	}
+	// A dart it didn't see: added by hand, on the scoreboard as "?" until labelled, then as labelled
+	res, err := http.Post(srv.URL+"/api/missed", "application/json", nil)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("missed: %v %v", err, res.Status)
+	}
+	var missed Record
+	json.NewDecoder(res.Body).Decode(&missed)
+	res.Body.Close()
+	s = waitFor("the missed dart", func(s state) bool { return len(s.Visit) == 3 })
+	if s.Visit[2].Segment != "?" || missed.Index != 2 || missed.Detected != nil {
+		t.Errorf("missed dart %+v, record %+v", s.Visit[2], missed)
+	}
+	post(t, srv.URL+"/api/segment", map[string]any{"id": missed.ID, "segment": "S5"})
+	if s = waitFor("its label", func(s state) bool { return s.Visit[2].Labelled }); s.Visit[2].Segment != "S5" || s.Visit[2].Score != 5 {
+		t.Errorf("labelled missed dart %+v", s.Visit[2])
+	}
+	post(t, srv.URL+"/api/reset", nil)
+	if s = waitFor("the reset", func(s state) bool { return len(s.Visit) == 0 }); len(s.Records) != 3 {
+		t.Errorf("reset dropped records: %d", len(s.Records))
+	}
+	first, second := s.Records[2].ID, s.Records[1].ID
+	post(t, srv.URL+"/api/click", map[string]any{"id": first, "cam": 0, "pixel": rig[0].Board.Apply(tip)})
+	post(t, srv.URL+"/api/click", map[string]any{"id": first, "cam": 1, "pixel": rig[1].Board.Apply(tip)})
+	post(t, srv.URL+"/api/mark", map[string]any{"id": second, "kind": LabelMiss})
+
+	var files []string
+	for deadline := time.Now().Add(15 * time.Second); len(files) < 21 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		all, _ := filepath.Glob(filepath.Join(data.Dir(), "*", "*"))
+		files = slices.DeleteFunc(all, func(f string) bool { return strings.HasPrefix(filepath.Base(f), "clip-") })
+	}
+	if len(files) != 21 { // per record: before and after of each camera, and record.json
+		t.Errorf("recorded %v", files)
+	}
+	// What a later session (or the labelling page) reads back
+	again, err := OpenDataset(data.Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := again.Records()
+	if len(recs) != 3 || recs[0].Label == nil || len(recs[0].Label.Clicks) != 2 || recs[0].ErrorMM() > 2 || recs[1].Label == nil || recs[1].Label.Kind != LabelMiss {
+		t.Errorf("read back %+v", recs)
+	}
+}
+
+func post(t *testing.T, url string, body any) {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	res, err := http.Post(url, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		msg, _ := io.ReadAll(res.Body)
+		t.Fatalf("%s: %d %s", url, res.StatusCode, msg)
+	}
+}
+
+// The table pages through the records, newest first, and can hide the changes with no dart in.
+func TestStationPagesRecords(t *testing.T) {
+	data, _ := OpenDataset("")
+	st, err := NewStation(nil, filepath.Join(t.TempDir(), "vision.json"), data, Tuning{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		var det *Detection
+		if i%10 == 0 { // a dart now and then, glints in between
+			det = &Detection{Segment: "T20"}
+		}
+		data.Add(time.Unix(int64(i), 0), 0, nil, StandardRings, nil, nil, det, nil)
+	}
+	recs := data.Records()
+	data.Mark(recs[5].ID, LabelMiss) // a labelled miss counts as a dart thrown
+	data.Mark(recs[6].ID, LabelNoDart)
+	type statePage struct {
+		Records      []Record `json:"records"`
+		Total        int      `json:"total"`
+		Latest       *Record  `json:"latest"`
+		Selected     *Record  `json:"selected"`
+		SelectedPage int      `json:"selectedPage"`
+	}
+	get := func(n int, darts bool, sel ...string) statePage {
+		raw, _ := json.Marshal(st.state(n, darts, strings.Join(sel, "")))
+		var p statePage
+		json.Unmarshal(raw, &p)
+		return p
+	}
+	// A fresh station: empty lists, not null, for the page
+	fresh, _ := NewStation(nil, filepath.Join(t.TempDir(), "vision.json"), &Dataset{}, Tuning{})
+	if raw, _ := json.Marshal(fresh.state(0, false, "")); !bytes.Contains(raw, []byte(`"log":[]`)) || !bytes.Contains(raw, []byte(`"records":[]`)) {
+		t.Errorf("fresh state %s", raw)
+	}
+	if p := get(0, false); p.Total != 40 || len(p.Records) != pageSize || p.Records[0].ID != recs[39].ID || p.Latest.ID != recs[39].ID {
+		t.Errorf("first page: total %d, %d records", p.Total, len(p.Records))
+	}
+	if p := get(2, false); len(p.Records) != 10 || p.Records[9].ID != recs[0].ID {
+		t.Errorf("last page: %d records", len(p.Records))
+	}
+	if p := get(0, true); p.Total != 5 || p.Records[0].ID != recs[30].ID || p.Records[3].ID != recs[5].ID || p.Latest.ID != recs[39].ID {
+		t.Errorf("darts only: total %d, %+v", p.Total, p.Records)
+	}
+	// A selected record comes with the page it is on, from any page; a glint the darts filter hides has none
+	if p := get(0, false, recs[5].ID); p.Selected.ID != recs[5].ID || p.SelectedPage != 2 {
+		t.Errorf("selected on page %d: %+v", p.SelectedPage, p.Selected)
+	}
+	if p := get(0, true, recs[7].ID); p.Selected.ID != recs[7].ID || p.SelectedPage != -1 {
+		t.Errorf("hidden selection on page %d", p.SelectedPage)
+	}
+}
+
+// Auto: a click on the 20 in the camera's latest frame calibrates it and saves it; a click on the 1
+// is refused with what was found, and the calibration it had stays.
+func TestStationAutoCalibrates(t *testing.T) {
+	rc := SynthRig(1280, 720)[0]
+	cam := newCamera(Device{Name: "cam0", Input: "cam0"}, Size{1280, 720, 30})
+	r, w := io.Pipe()
+	go cam.read(r)
+	go w.Write(rc.Render(nil, 1, 2, rand.New(rand.NewPCG(5, 6))).Pix)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if img, _ := cam.Latest(); img != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no frame")
+		}
+	}
+	data, _ := OpenDataset("")
+	calPath := filepath.Join(t.TempDir(), "vision.json")
+	st, err := NewStation([]*Camera{cam}, calPath, data, Tuning{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(st.Handler())
+	defer srv.Close()
+
+	post(t, srv.URL+"/api/autocalibrate", map[string]any{"cam": 0, "twenty": rc.Project(Point{0, 0.78})})
+	cal, err := LoadCalibration(calPath)
+	if err != nil || len(cal.Cameras) != 1 {
+		t.Fatalf("saved %+v, %v", cal, err)
+	}
+	got := cal.Cameras[0]
+	if off := errorAgainst(got.Board, rc.Project); got.Edges < minAutoPoints || off > 1.5 {
+		t.Errorf("calibrated on %d edges, %.2f px off", got.Edges, off)
+	}
+
+	raw, _ := json.Marshal(map[string]any{"cam": 0, "twenty": rc.Project(Point{0.28, 0.72})})
+	res, err := http.Post(srv.URL+"/api/autocalibrate", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refused struct {
+		Error string `json:"error"`
+	}
+	json.NewDecoder(res.Body).Decode(&refused)
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnprocessableEntity || refused.Error == "" {
+		t.Errorf("a click on the 1: %d %+v", res.StatusCode, refused)
+	}
+	if after, _ := LoadCalibration(calPath); after.Cameras[0].Board != got.Board {
+		t.Error("a refused calibration replaced the saved one")
+	}
+}
