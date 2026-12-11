@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -68,5 +70,38 @@ func TestAssessConfidence(t *testing.T) {
 		if _, got := StandardRings.Assess(c.seen[0].Tip, c.seen); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
+	}
+}
+
+// A dartcade-vision that dies is started again on the next dart, and the page is told.
+func TestLocateRestartsADeadBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake binary is a shell script")
+	}
+	dir := t.TempDir()
+	starts := filepath.Join(dir, "starts")
+	bin := filepath.Join(dir, "dartcade-vision")
+	script := "#!/bin/sh\necho >> " + starts + "\nread config\necho '{\"v\": 1, \"ready\": true}'\n" // then exits
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	det, err := NewDetector([]Homography{{1, 0, 0, 0, 1, 0, 0, 0, 1}}, StandardRings, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(det.Close)
+	var failed []error
+	det.Fail = func(err error) { failed = append(failed, err) }
+	frame := []*image.Gray{image.NewGray(image.Rect(0, 0, 4, 4))}
+	for range 2 {
+		if _, _, ok := det.Locate(frame, frame, frame); ok {
+			t.Fatal("a dead binary located a dart")
+		}
+	}
+	if raw, _ := os.ReadFile(starts); len(raw) != 2 {
+		t.Errorf("started %d times, want 2", len(raw))
+	}
+	if len(failed) != 2 {
+		t.Errorf("page told %v, want both failures", failed)
 	}
 }

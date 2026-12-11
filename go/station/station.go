@@ -175,6 +175,7 @@ func (s *Station) rebuild() {
 		s.fail(err)
 		return
 	}
+	det.Fail = s.fail
 	if s.tuning.Threshold > 0 {
 		det.Threshold = s.tuning.Threshold
 	}

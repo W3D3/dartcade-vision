@@ -1,6 +1,7 @@
 package vision
 
 import (
+	"errors"
 	"image"
 	"log/slog"
 	"math"
@@ -21,6 +22,8 @@ type Detector struct {
 	ext       *detect.Detector
 	// Locator, when set, locates darts in Locate's place.
 	Locator func(before, after, empty []*image.Gray) (Point, []Sighting, bool)
+	// Fail, when set, is told why the binary couldn't locate a dart.
+	Fail func(error)
 }
 
 // regionR is how far round the board pixels count, in board units: past the number ring, so a
@@ -101,14 +104,17 @@ func (d *Detector) Locate(before, after, empty []*image.Gray) (Point, []Sighting
 		}
 		var err error
 		if d.ext, err = detect.Start(d.bin, cams, detect.Rings(d.Rings)); err != nil {
-			slog.Error("dartcade-vision", "err", err)
 			d.ext = nil
+			d.fail(err)
 			return Point{}, nil, false
 		}
 	}
 	r, err := d.ext.Locate(empty, before, after)
 	if err != nil {
-		slog.Error("dartcade-vision", "err", err)
+		if !errors.Is(err, detect.ErrRefused) { // dead or out of step: the next dart starts it again
+			d.Close()
+		}
+		d.fail(err)
 		return Point{}, nil, false
 	}
 	var seen []Sighting
@@ -124,6 +130,13 @@ func (d *Detector) Locate(before, after, empty []*image.Gray) (Point, []Sighting
 	}
 	slog.Info("dartcade-vision", "result", r.Result, "segment", r.Segment.Name, "agreement", r.Agreement)
 	return Point{r.Tip.X, r.Tip.Y}, seen, r.Result == "dart"
+}
+
+func (d *Detector) fail(err error) {
+	slog.Error("dartcade-vision", "err", err)
+	if d.Fail != nil {
+		d.Fail(err)
+	}
 }
 
 // Close stops the binary, if it was started.

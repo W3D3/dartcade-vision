@@ -68,6 +68,10 @@ type Result struct {
 	Error     string     `json:"error"`
 }
 
+// ErrRefused is in the error of a request dartcade-vision answered with an error: it read the whole
+// request and is ready for the next one. Any other error from Locate may leave it dead or out of step.
+var ErrRefused = errors.New("refused")
+
 // Detector is a running dartcade-vision. Locate may be called from several goroutines; calls queue.
 type Detector struct {
 	mu   sync.Mutex
@@ -150,7 +154,7 @@ func (d *Detector) read() (Result, error) {
 		return Result{}, fmt.Errorf("detect: %w", err)
 	}
 	if r.Error != "" {
-		return r, errors.New("detect: " + r.Error)
+		return r, fmt.Errorf("detect: %w: %s", ErrRefused, r.Error)
 	}
 	return r, nil
 }
