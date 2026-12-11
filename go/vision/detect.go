@@ -196,7 +196,12 @@ func (d *Detector) Empty(empty, now []*image.Gray) bool {
 // It runs on every shot while a late camera is waited for, so it only counts (no blob search: on
 // the owner's Pi that made the tracker fall behind its 30 shots a second).
 func (d *Detector) Unseen(before, after []*image.Gray) int {
-	n := 0
+	return len(after) - len(d.Seeing(before, after))
+}
+
+// Seeing is the cameras that see a dart's worth of changed pixels between before and after.
+func (d *Detector) Seeing(before, after []*image.Gray) []int {
+	var cams []int
 	for cam := range after {
 		region, changed := d.regionOf(cam, after[cam]), 0
 		for i, v := range after[cam].Pix {
@@ -204,11 +209,11 @@ func (d *Detector) Unseen(before, after []*image.Gray) int {
 				changed++
 			}
 		}
-		if changed < minDartBlob(after[cam]) {
-			n++
+		if changed >= minDartBlob(after[cam]) {
+			cams = append(cams, cam)
 		}
 	}
-	return n
+	return cams
 }
 
 // Removed reports whether the change from before to after took something away: in most of the

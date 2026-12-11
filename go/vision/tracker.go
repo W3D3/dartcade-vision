@@ -91,6 +91,20 @@ const (
 	LateSameDartFor = 3 * time.Second
 )
 
+// onlyLate reports whether only cameras that were behind on the last dart see this change, soon
+// after it: that dart reaching them, whatever they make of it.
+func (l lateCams) onlyLate(cams []int, at time.Time) bool {
+	if len(cams) == 0 || at.Sub(l.at) > LateSameDartFor {
+		return false
+	}
+	for _, c := range cams {
+		if !slices.Contains(l.cams, c) {
+			return false
+		}
+	}
+	return true
+}
+
 // sameDart reports whether a dart is the last one, seen only now by cameras that were behind.
 func (l lateCams) sameDart(tip Point, seen []Sighting, at time.Time) bool {
 	if len(seen) == 0 || at.Sub(l.at) > LateSameDartFor || math.Hypot(tip.X-l.tip.X, tip.Y-l.tip.Y) > LateSameDart {
@@ -204,6 +218,9 @@ func (t *Tracker) Step(s Shot) []Event {
 	if ok && t.late.sameDart(tip, seen, s.At) {
 		slog.Info("late camera: the last dart, not a new one", "cams", len(seen))
 		ok, found = false, Nothing
+	} else if found == Bounced && t.late.onlyLate(t.det.Seeing(before, s.View), s.At) {
+		slog.Info("late camera: the last dart, not a bounce-out")
+		found = Nothing
 	} else if ok {
 		t.late = lateCams{tip: tip, at: s.At}
 		for cam := range s.View {
@@ -240,7 +257,7 @@ func (t *Tracker) finishTakeout(s Shot) []Event {
 	e.Took = s.At.Sub(t.takeoutAt)
 	evs := []Event{e}
 	t.empty, t.lastDart = s.View, s.View
-	t.visit, t.darts, t.inTakeout = ulid.ULID{}, 0, false
+	t.visit, t.darts, t.inTakeout, t.bigSince = ulid.ULID{}, 0, false, time.Time{}
 	return evs
 }
 

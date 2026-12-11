@@ -334,6 +334,52 @@ func TestTrackerScoresADartOnceWhenACameraIsVeryLate(t *testing.T) {
 	}
 }
 
+// The same late camera, when it can't find the tip in its own view: the binary answers bounce, and
+// that is still the last dart reaching it, not a bounce-out taking the next dart's place.
+func TestTrackerTakesALateCamerasBounceForTheLastDart(t *testing.T) {
+	rng := rand.New(rand.NewPCG(49, 50))
+	rig := SynthRig(640, 360)
+	det, _ := NewDetector(calibrations(rig), StandardRings, "")
+	tip := Point{0.3, 0.3}
+	answers := []Outcome{Landed, Bounced}
+	det.Locator = func(_, _, _ []*image.Gray) (Point, []Sighting, Outcome) {
+		found := answers[0]
+		answers = answers[1:]
+		if found == Bounced {
+			return Point{}, nil, Bounced
+		}
+		return tip, []Sighting{{Cam: 1, Tip: tip}, {Cam: 2, Tip: tip}}, Landed
+	}
+	tr := NewTracker(det)
+	tr.MotionShare = 0.00005
+	var darts []string
+	at := time.Unix(0, 0)
+	step := func(n int, views func() []*image.Gray) {
+		for range n {
+			at = at.Add(time.Second / 30)
+			for _, e := range tr.Step(Shot{At: at, View: views()}) {
+				if e.Kind == DartDetected {
+					darts = append(darts, e.Dart.Segment.Name)
+				}
+			}
+		}
+	}
+	dart := []SynthDart{{Tip: tip}}
+	step(10, func() []*image.Gray { return render(rig, nil, rng) })
+	step(45, func() []*image.Gray {
+		views := render(rig, dart, rng)
+		views[0] = rig[0].Render(nil, 1, 2, rng)
+		return views
+	})
+	step(45, func() []*image.Gray { return render(rig, dart, rng) })
+	if len(answers) != 0 {
+		t.Fatalf("the late camera's change was never located")
+	}
+	if !slices.Equal(darts, []string{StandardRings.SegmentAt(tip).Name}) {
+		t.Errorf("darts %v, want the one dart and no bounce-out", darts)
+	}
+}
+
 // A dart that hits the board and falls out is a dart of the visit that scores nothing: the binary
 // answers bounce, and the next dart is the visit's second.
 func TestTrackerCountsABounceOut(t *testing.T) {
