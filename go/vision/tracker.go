@@ -29,9 +29,9 @@ type Event struct {
 	Took  time.Duration // TakeoutFinished: how long the takeout took
 }
 
-// Tracker turns shots into the board's events: a dart that landed and settled is dart.detected
-// (opening a visit first), a large change while a visit is open is takeout.started, and the
-// board looking empty again is takeout.finished.
+// Tracker turns shots into the board's events: a dart that landed and settled, or bounced out, is
+// dart.detected (opening a visit first), a large change while a visit is open is
+// takeout.started, and the board looking empty again is takeout.finished.
 type Tracker struct {
 	det *Detector
 
@@ -196,11 +196,12 @@ func (t *Tracker) Step(s Shot) []Event {
 		return []Event{t.event(s, TakeoutStarted)}
 	}
 	before := t.lastDart
-	tip, seen, ok := t.det.Locate(before, s.View, t.empty)
+	tip, seen, found := t.det.Locate(before, s.View, t.empty)
 	t.lastDart = s.View // a missed dart is in the board too: the next dart is the change after it
+	ok := found == Landed
 	if ok && t.late.sameDart(tip, seen, s.At) {
 		slog.Info("late camera: the last dart, not a new one", "cams", len(seen))
-		ok = false
+		ok, found = false, Nothing
 	} else if ok {
 		t.late = lateCams{tip: tip, at: s.At}
 		for cam := range s.View {
@@ -212,7 +213,7 @@ func (t *Tracker) Step(s Shot) []Event {
 	if t.OnChange != nil {
 		t.OnChange(t.darts, before, s.View, tip, seen, ok, clip)
 	}
-	if !ok {
+	if !ok && found != Bounced {
 		return nil
 	}
 	var evs []Event
@@ -222,6 +223,9 @@ func (t *Tracker) Step(s Shot) []Event {
 	}
 	e := t.event(s, DartDetected)
 	e.Index, e.Dart = t.darts, t.det.Rings.DartAt(tip)
+	if found == Bounced {
+		e.Dart = BounceOut
+	}
 	evs = append(evs, e)
 	t.darts++
 	return evs

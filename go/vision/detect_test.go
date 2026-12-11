@@ -94,7 +94,7 @@ func TestLocateRestartsADeadBinary(t *testing.T) {
 	det.Fail = func(err error) { failed = append(failed, err) }
 	frame := []*image.Gray{image.NewGray(image.Rect(0, 0, 4, 4))}
 	for range 2 {
-		if _, _, ok := det.Locate(frame, frame, frame); ok {
+		if _, _, found := det.Locate(frame, frame, frame); found != Nothing {
 			t.Fatal("a dead binary located a dart")
 		}
 	}
@@ -103,5 +103,28 @@ func TestLocateRestartsADeadBinary(t *testing.T) {
 	}
 	if len(failed) != 2 {
 		t.Errorf("page told %v, want both failures", failed)
+	}
+}
+
+// The binary's bounce, a change where no camera saw a dart land, is a bounce-out.
+func TestLocateReportsABounceOut(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake binary is a shell script")
+	}
+	bin := filepath.Join(t.TempDir(), "dartcade-vision")
+	// One 4×4 camera: a request is its empty, before and after frames, 48 bytes
+	script := "#!/bin/sh\nread config\necho '{\"v\": 1, \"ready\": true}'\nhead -c 48 > /dev/null\n" +
+		"echo '{\"result\": \"bounce\", \"cameras\": [{\"saw\": \"change\", \"added_px\": 0, \"removed_px\": 300}]}'\ncat > /dev/null\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	det, err := NewDetector([]Homography{{1, 0, 0, 0, 1, 0, 0, 0, 1}}, StandardRings, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(det.Close)
+	frame := []*image.Gray{image.NewGray(image.Rect(0, 0, 4, 4))}
+	if _, seen, found := det.Locate(frame, frame, frame); found != Bounced || len(seen) != 0 {
+		t.Errorf("found %s with %d sightings, want a bounce-out with none", found, len(seen))
 	}
 }

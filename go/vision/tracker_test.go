@@ -17,8 +17,11 @@ func TestTrackerReportsChangesItCannotScore(t *testing.T) {
 	rig := SynthRig(640, 360)
 	det, _ := NewDetector(calibrations(rig), StandardRings, "")
 	hidden, t20 := SynthDart{Tip: Point{0.3, -0.3}}, SynthDart{Tip: Point{0.02, 0.6}}
-	det.Locator = func(before, after, _ []*image.Gray) (Point, []Sighting, bool) {
-		return t20.Tip, nil, det.Unseen(before, after) == 0 // every camera must see it
+	det.Locator = func(before, after, _ []*image.Gray) (Point, []Sighting, Outcome) {
+		if det.Unseen(before, after) > 0 { // every camera must see it
+			return t20.Tip, nil, Nothing
+		}
+		return t20.Tip, nil, Landed
 	}
 	tr := NewTracker(det)
 	tr.MotionShare = 0.00005 // one camera's dart is a small share of three cameras' board
@@ -290,13 +293,13 @@ func TestTrackerScoresADartOnceWhenACameraIsVeryLate(t *testing.T) {
 	det, _ := NewDetector(calibrations(rig), StandardRings, "")
 	tip := Point{0.3, 0.3}
 	answers := [][]int{{1, 2}, {0}, {0}}
-	det.Locator = func(_, _, _ []*image.Gray) (Point, []Sighting, bool) {
+	det.Locator = func(_, _, _ []*image.Gray) (Point, []Sighting, Outcome) {
 		var seen []Sighting
 		for _, cam := range answers[0] {
 			seen = append(seen, Sighting{Cam: cam, Tip: tip})
 		}
 		answers = answers[1:]
-		return tip, seen, true
+		return tip, seen, Landed
 	}
 	tr := NewTracker(det)
 	tr.MotionShare = 0.00005 // one camera's dart is a small share of three cameras' board
@@ -328,5 +331,42 @@ func TestTrackerScoresADartOnceWhenACameraIsVeryLate(t *testing.T) {
 	})
 	if !slices.Equal(found, []bool{true, false, true}) {
 		t.Errorf("changes found %v, want a dart elsewhere scored", found)
+	}
+}
+
+// A dart that hits the board and falls out is a dart of the visit that scores nothing: the binary
+// answers bounce, and the next dart is the visit's second.
+func TestTrackerCountsABounceOut(t *testing.T) {
+	rng := rand.New(rand.NewPCG(47, 48))
+	rig := SynthRig(640, 360)
+	det, _ := NewDetector(calibrations(rig), StandardRings, "")
+	t20 := SynthDart{Tip: Point{0.02, 0.6}}
+	answers := []Outcome{Bounced, Landed}
+	det.Locator = func(_, _, _ []*image.Gray) (Point, []Sighting, Outcome) {
+		found := answers[0]
+		answers = answers[1:]
+		return t20.Tip, []Sighting{{Cam: 0, Tip: t20.Tip}, {Cam: 1, Tip: t20.Tip}, {Cam: 2, Tip: t20.Tip}}, found
+	}
+	tr := NewTracker(det)
+	var got []string
+	at := time.Unix(0, 0)
+	step := func(darts ...SynthDart) {
+		for range 4 {
+			at = at.Add(time.Second / 15)
+			for _, e := range tr.Step(Shot{At: at, View: render(rig, darts, rng)}) {
+				s := e.Kind
+				if e.Kind == DartDetected {
+					s += fmt.Sprintf(" %d %s %d %v", e.Index, e.Dart.Segment.Name, e.Dart.Score, e.Dart.Bounced)
+				}
+				got = append(got, s)
+			}
+		}
+	}
+	step()
+	step(SynthDart{Tip: Point{-0.4, -0.3}}) // what the bounce-out left changed
+	step(SynthDart{Tip: Point{-0.4, -0.3}}, t20)
+	want := []string{"visit.opened", "dart.detected 0 Miss 0 true", "dart.detected 1 T20 60 false"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("events %q, want %q", got, want)
 	}
 }
