@@ -1,4 +1,4 @@
-package vision
+package station
 
 import (
 	"embed"
@@ -6,8 +6,8 @@ import (
 	"net/http"
 )
 
-// The pages, built from bridge/vision-ui (`npm run build` there) before the bridge. They aren't
-// committed: a bridge built without them serves missing.html instead.
+// The pages, built from ui/ at the repository's root (`npm run build` there) before the
+// station. They aren't committed: a station built without them serves missing.html instead.
 //
 //go:embed ui
 var uiBuild embed.FS

@@ -27,14 +27,14 @@ func TestDartAt(t *testing.T) {
 	if d.Segment.Name != "T20" || d.Score != 60 || d.Segment.Bed != "Triple" {
 		t.Errorf("T20: %+v", d)
 	}
-	if d.Polar.R != 0.6 || d.Polar.ThetaDeg != 90 {
-		t.Errorf("polar: %+v", d.Polar)
+	if d.Tip != (Point{0, 0.6}) {
+		t.Errorf("tip: %+v", d.Tip)
 	}
 	if bull := StandardRings.DartAt(Point{0.01, 0}); bull.Score != 50 {
 		t.Errorf("bull: %+v", bull)
 	}
-	if miss := StandardRings.DartAt(Point{-1.05, 0}); miss.Score != 0 || miss.Segment.Name != "M11" || miss.Polar.ThetaDeg != -180 {
-		t.Errorf("miss: %+v %+v", miss.Segment, miss.Polar)
+	if miss := StandardRings.DartAt(Point{-1.05, 0}); miss.Score != 0 || miss.Segment.Name != "M11" {
+		t.Errorf("miss: %+v", miss.Segment)
 	}
 }
 

@@ -1,28 +1,28 @@
-package vision
+package station
 
 import (
 	"io"
 	"io/fs"
-	"os"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
 
-// needPages skips a test of the built pages in a bridge built without them, except in CI, which
+// needPages skips a test of the built pages in a station built without them, except in CI, which
 // builds them first.
 func needPages(t *testing.T) {
 	t.Helper()
 	if _, err := fs.Stat(ui, "station.html"); err != nil {
 		if os.Getenv("CI") != "" {
-			t.Fatal("the vision pages aren't built: npm run build in bridge/vision-ui")
+			t.Fatal("the vision pages aren't built: npm run build in ui/")
 		}
-		t.Skip("the vision pages aren't built: npm run build in bridge/vision-ui")
+		t.Skip("the vision pages aren't built: npm run build in ui/")
 	}
 }
 
-// Each page loads its built script from the bridge, which serves it from the embedded build.
+// Each page loads its built script from the station, which serves it from the embedded build.
 func TestPagesServeTheirScripts(t *testing.T) {
 	needPages(t)
 	data, _ := OpenDataset("")

@@ -1,4 +1,4 @@
-// The bridge's vision API (bridge/internal/vision: station.go, label.go), parsed where it comes in.
+// The station's API (go/station: station.go, label.go), parsed where it comes in.
 import * as z from 'zod/mini'
 
 // A Go nil slice arrives as null
@@ -115,7 +115,7 @@ async function call<T>(path: string, schema: z.ZodMiniType<T>, init?: RequestIni
   try {
     res = await fetch(path, init)
   } catch (e) {
-    return { ok: false, status: 0, error: `the bridge doesn't answer (${String(e)})` }
+    return { ok: false, status: 0, error: `the station doesn't answer (${String(e)})` }
   }
   if (!res.ok) {
     const text = (await res.text()).trim()

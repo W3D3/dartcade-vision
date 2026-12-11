@@ -8,10 +8,26 @@ import (
 	"slices"
 	"time"
 
-	"dartcade/bridge/internal/differ"
-	"dartcade/bridge/internal/schema"
 	"github.com/oklog/ulid/v2"
 )
+
+// The kinds of Event.
+const (
+	VisitOpened     = "visit.opened"
+	DartDetected    = "dart.detected"
+	TakeoutStarted  = "takeout.started"
+	TakeoutFinished = "takeout.finished"
+)
+
+// Event is something that happened on the board, at the shot that showed it.
+type Event struct {
+	Kind  string
+	At    time.Time
+	Visit string        // the visit's ID, a ULID
+	Index int           // DartDetected: the dart's place in the visit
+	Dart  Dart          // DartDetected
+	Took  time.Duration // TakeoutFinished: how long the takeout took
+}
 
 // Tracker turns shots into the board's events: a dart that landed and settled is dart.detected
 // (opening a visit first), a large change while a visit is open is takeout.started, and the
@@ -98,7 +114,7 @@ const StillShots = 15
 const ClipShots = 45
 
 // Step takes the next shot and returns the events it caused, if any.
-func (t *Tracker) Step(s Shot) []differ.Event {
+func (t *Tracker) Step(s Shot) []Event {
 	prev := t.prev
 	t.prev = s.View
 	if prev == nil {
@@ -115,9 +131,7 @@ func (t *Tracker) Step(s Shot) []differ.Event {
 	}
 	if !t.bigSince.IsZero() && s.At.Sub(t.bigSince) >= t.TakeoutFor && !t.visit.IsZero() && !t.inTakeout {
 		t.inTakeout, t.takeoutAt = true, s.At
-		return []differ.Event{t.event(s, "takeout.started", &schema.TakeoutStartedData{
-			VisitId: t.visitID(), Trigger: schema.TakeoutStartedDataTriggerStatusTakeoutInProgress,
-		})}
+		return []Event{t.event(s, TakeoutStarted)}
 	}
 	if moved > t.MotionShare {
 		if t.settled { // the motion begins: a clip from the last still shots on
@@ -144,7 +158,7 @@ func (t *Tracker) Step(s Shot) []differ.Event {
 		return nil
 	}
 	// Decide on the average of the still shots, not one frame: sensor noise and glints average out
-	s = Shot{At: s.At, View: average(t.steady)}
+	s = Shot{At: s.At, View: Average(t.steady)}
 	// Every camera must see the change before it counts: one running behind shows it later (on
 	// the owner's Pi up to 0.6 s), and two cameras alone let one wrong view decide. Up to LateFor
 	// after the motion began; then the cameras that see it decide.
@@ -179,9 +193,7 @@ func (t *Tracker) Step(s Shot) []differ.Event {
 			return nil
 		}
 		t.inTakeout, t.takeoutAt = true, s.At
-		return []differ.Event{t.event(s, "takeout.started", &schema.TakeoutStartedData{
-			VisitId: t.visitID(), Trigger: schema.TakeoutStartedDataTriggerStatusTakeoutInProgress,
-		})}
+		return []Event{t.event(s, TakeoutStarted)}
 	}
 	before := t.lastDart
 	tip, seen, ok := t.det.Locate(before, s.View, t.empty)
@@ -203,30 +215,31 @@ func (t *Tracker) Step(s Shot) []differ.Event {
 	if !ok {
 		return nil
 	}
-	var evs []differ.Event
+	var evs []Event
 	if t.visit.IsZero() {
 		t.visit = ulid.Make()
-		evs = append(evs, t.event(s, "visit.opened", &schema.VisitOpenedData{VisitId: t.visitID()}))
+		evs = append(evs, t.event(s, VisitOpened))
 	}
-	evs = append(evs, t.event(s, "dart.detected", &schema.DartDetectedData{VisitId: t.visitID(), Index: t.darts, Dart: t.det.Rings.DartAt(tip)}))
+	e := t.event(s, DartDetected)
+	e.Index, e.Dart = t.darts, t.det.Rings.DartAt(tip)
+	evs = append(evs, e)
 	t.darts++
 	return evs
 }
 
 // finishTakeout ends the takeout: the board as it is now is the empty board (the light may have
 // changed since, or something stayed behind: a bounce-out on the surround).
-func (t *Tracker) finishTakeout(s Shot) []differ.Event {
-	evs := []differ.Event{t.event(s, "takeout.finished", &schema.TakeoutFinishedData{
-		VisitId: t.visitID(), Trigger: schema.TakeoutFinishedDataTriggerNumThrowsZero,
-		DurationMs: int(s.At.Sub(t.takeoutAt).Milliseconds()),
-	})}
+func (t *Tracker) finishTakeout(s Shot) []Event {
+	e := t.event(s, TakeoutFinished)
+	e.Took = s.At.Sub(t.takeoutAt)
+	evs := []Event{e}
 	t.empty, t.lastDart = s.View, s.View
 	t.visit, t.darts, t.inTakeout = ulid.ULID{}, 0, false
 	return evs
 }
 
-// average is each camera's mean frame over shots.
-func average(shots []Shot) []*image.Gray {
+// Average is each camera's mean frame over shots.
+func Average(shots []Shot) []*image.Gray {
 	if len(shots) == 1 {
 		return shots[0].View
 	}
@@ -260,13 +273,13 @@ func (t *Tracker) keep(s Shot) {
 // the board with it, and becomes the next dart's before. It returns the board before it and the
 // dart's place in the visit, and visit.opened if this opened the visit; false while the board
 // isn't in play (no empty board yet, or a takeout).
-func (t *Tracker) Missed(s Shot) (before []*image.Gray, index int, evs []differ.Event, ok bool) {
+func (t *Tracker) Missed(s Shot) (before []*image.Gray, index int, evs []Event, ok bool) {
 	if t.lastDart == nil || t.inTakeout {
 		return nil, 0, nil, false
 	}
 	if t.visit.IsZero() {
 		t.visit = ulid.Make()
-		evs = append(evs, t.event(s, "visit.opened", &schema.VisitOpenedData{VisitId: t.visitID()}))
+		evs = append(evs, t.event(s, VisitOpened))
 	}
 	before, index = t.lastDart, t.darts
 	t.lastDart = s.View
@@ -294,10 +307,6 @@ func (t *Tracker) Phase() (kind, text string) {
 	}
 }
 
-func (t *Tracker) visitID() schema.VisitId { return schema.VisitId(t.visit.String()) }
-
-// shortcut: the takeout triggers are placeholders and RecvMonoNs is wall time; a camera trigger and
-// a monotonic capture clock come later.
-func (t *Tracker) event(s Shot, kind string, data any) differ.Event {
-	return differ.Event{Kind: kind, Data: data, RecvWall: s.At, RecvMonoNs: s.At.UnixNano()}
+func (t *Tracker) event(s Shot, kind string) Event {
+	return Event{Kind: kind, At: s.At, Visit: t.visit.String()}
 }

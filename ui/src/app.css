@@ -1,6 +1,6 @@
 @import 'tailwindcss';
 
-/* The fonts and the colours of backend/frontend (src/app.css, src/assets/fonts.css), the few this tool uses */
+/* The fonts and the colours of dartcade's frontend (src/app.css, src/assets/fonts.css), the few this tool uses */
 @font-face {
   font-family: 'Instrument Sans';
   font-weight: 400 700;
@@ -81,7 +81,7 @@
   }
 }
 
-/* A panel card, as backend/frontend's */
+/* A panel card, as dartcade's frontend's */
 @utility card {
   @apply rounded-card border border-line-2 bg-surface-panel;
 }

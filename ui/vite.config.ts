@@ -4,8 +4,8 @@ import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 
 // The built pages go next to the Go code that embeds them (go:embed can't reach outside its package)
-const outDir = path.resolve('../internal/vision/ui')
-// The synthetic station (README.md), or a `bridge vision --listen localhost:8177`, for `npm run dev`
+const outDir = path.resolve('../go/station/ui')
+// The synthetic station (README.md), or a `dartcade-vision-station --listen localhost:8177`, for `npm run dev`
 const station = process.env.VISION_STATION ?? 'http://localhost:8177'
 
 export default defineConfig({

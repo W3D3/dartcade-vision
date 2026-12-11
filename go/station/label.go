@@ -1,4 +1,4 @@
-package vision
+package station
 
 import (
 	"image/jpeg"
@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+
+	"github.com/W3D3/dartcade-vision/go/vision"
 )
 
-// LabelHandler is `bridge vision label`: a page to label a recorded dataset at a desk, after the
-// throwing. Served locally like the vision page.
+// LabelHandler is `dartcade-vision-station label`: a page to label a recorded dataset at a desk, after the
+// throwing. Served locally like the station's page.
 func LabelHandler(ds *Dataset) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", page("label.html"))
@@ -34,7 +36,7 @@ func labelRoutes(mux *http.ServeMux, ds *Dataset) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
-		var homs []Homography
+		var homs []vision.Homography
 		for _, rec := range ds.Records() {
 			if rec.ID == id {
 				homs = rec.Homographies
@@ -42,12 +44,12 @@ func labelRoutes(mux *http.ServeMux, ds *Dataset) {
 		}
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Cache-Control", "max-age=86400") // a record's frames never change
-		png.Encode(w, BoardView(before, after, homs, boardViewSize))
+		png.Encode(w, vision.BoardView(before, after, homs, boardViewSize))
 	})
 	mux.HandleFunc("POST /api/board-click", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			ID  string `json:"id"`
-			Tip Point  `json:"tip"`
+			ID  string       `json:"id"`
+			Tip vision.Point `json:"tip"`
 		}
 		if !readJSON(w, r, &body) {
 			return
@@ -76,9 +78,9 @@ func labelRoutes(mux *http.ServeMux, ds *Dataset) {
 	})
 	mux.HandleFunc("POST /api/click", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			ID    string `json:"id"`
-			Cam   int    `json:"cam"`
-			Pixel Point  `json:"pixel"`
+			ID    string       `json:"id"`
+			Cam   int          `json:"cam"`
+			Pixel vision.Point `json:"pixel"`
 		}
 		if !readJSON(w, r, &body) {
 			return

@@ -1,4 +1,4 @@
-package vision
+package station
 
 import (
 	"context"
@@ -14,10 +14,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/W3D3/dartcade-vision/go/vision"
 )
 
 // Not a test: the vision page with three synthetic cameras, to work on the page without a board
-// (bridge/vision-ui/README.md). It serves on VISION_SERVE until interrupted, uncalibrated at first,
+// (ui/README.md). It serves on VISION_SERVE until interrupted, uncalibrated at first,
 // and throws a dart every few seconds, three a visit, then pulls them out. The calibration and the
 // recorded dataset go to VISION_SERVE_DIR (default: a temporary directory).
 //
@@ -34,9 +36,9 @@ func TestServeSynthStation(t *testing.T) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	rig := SynthRig(1280, 720)
+	rig := vision.SynthRig(1280, 720)
 	frames := make([]atomic.Pointer[[]byte], len(rig))
-	show := func(darts []SynthDart, hand bool) {
+	show := func(darts []vision.SynthDart, hand bool) {
 		for i, rc := range rig {
 			rng := rand.New(rand.NewPCG(uint64(i), uint64(len(darts))))
 			img := rc.Render(darts, 1, 2, rng)
@@ -47,11 +49,10 @@ func TestServeSynthStation(t *testing.T) {
 		}
 	}
 	show(nil, false)
-	cams := make([]*Camera, len(rig))
+	cams := make([]*vision.Camera, len(rig))
 	for i := range rig {
-		cams[i] = newCamera(Device{Name: fmt.Sprintf("synthetic camera %d", i), Input: fmt.Sprint("synth", i)}, Size{1280, 720, 30})
 		r, w := io.Pipe()
-		go cams[i].read(r)
+		cams[i] = vision.ReadCamera(vision.Device{Name: fmt.Sprintf("synthetic camera %d", i), Input: fmt.Sprint("synth", i)}, vision.Size{Width: 1280, Height: 720, FPS: 30}, r)
 		go func() {
 			for ctx.Err() == nil {
 				w.Write(*frames[i].Load())
@@ -62,7 +63,7 @@ func TestServeSynthStation(t *testing.T) {
 	}
 	go func() {
 		rng := rand.New(rand.NewPCG(1, 2))
-		var darts []SynthDart
+		var darts []vision.SynthDart
 		for tick := time.NewTicker(4 * time.Second); ctx.Err() == nil; <-tick.C {
 			if len(darts) == 3 {
 				show(darts, true)
@@ -70,7 +71,7 @@ func TestServeSynthStation(t *testing.T) {
 				darts = nil
 			} else {
 				r, a := 0.9*math.Sqrt(rng.Float64()), rng.Float64()*2*math.Pi
-				darts = append(darts, SynthDart{Tip: Point{r * math.Cos(a), r * math.Sin(a)}, Turn: rng.Float64() - 0.5})
+				darts = append(darts, vision.SynthDart{Tip: vision.Point{X: r * math.Cos(a), Y: r * math.Sin(a)}, Turn: rng.Float64() - 0.5})
 			}
 			show(darts, false)
 		}
@@ -86,11 +87,11 @@ func TestServeSynthStation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, rc := range rig {
-		var clicks []Point
-		for _, p := range CalibrationPoints() {
+		var clicks []vision.Point
+		for _, p := range vision.CalibrationPoints() {
 			clicks = append(clicks, rc.Board.Apply(p))
 		}
-		t.Logf("camera %d: the 20 at %v, the clicks by hand at %v", i, rc.Project(Point{0, 0.78}), clicks)
+		t.Logf("camera %d: the 20 at %v, the clicks by hand at %v", i, rc.Project(vision.Point{X: 0, Y: 0.78}), clicks)
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

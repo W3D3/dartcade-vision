@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The labelling page (`bridge vision label DIR`): go through a recorded dataset at a desk and say
+  // The labelling page (`dartcade-vision-station label DIR`): go through a recorded dataset at a desk and say
   // where each dart really is, mostly from the keyboard.
   import { CircleAlert, Keyboard, LoaderCircle, Maximize2, Minimize2, X } from '@lucide/svelte'
   import * as z from 'zod/mini'

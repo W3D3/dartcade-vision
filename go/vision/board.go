@@ -1,17 +1,13 @@
 // Package vision is dart detection from the board's cameras: cameras in, the board's events out.
-// Nothing in the running bridge uses it yet.
 package vision
 
 import (
 	"fmt"
 	"math"
-
-	"dartcade/bridge/internal/differ"
-	"dartcade/bridge/internal/schema"
 )
 
 // Point is a position on the board plane in board units: y up, the bull at the origin, r = 1 at
-// the outer double wire (backend/src/shared/board.ts).
+// the outer double wire.
 type Point struct{ X, Y float64 }
 
 // Rings is a board's ring wires as radii in board units, the outer double wire being 1: the inner
@@ -27,7 +23,7 @@ type Rings struct {
 	Outer  float64 `json:"outer"` // outer single to double
 }
 
-// StandardRings are the regulation board's, mirrored from backend/src/shared/board.ts.
+// StandardRings are the regulation board's.
 var StandardRings = Rings{Bull50: 0.037, Bull25: 0.094, Single: 0.582, Treble: 0.629, Outer: 0.953}
 
 // radii is every wire circle, innermost first, the outer double wire last.
@@ -51,34 +47,45 @@ func numberAt(p Point) int {
 	return segs[int(math.Round(cw/(2*half)))%20]
 }
 
-// SegmentAt is the segment under p, named as board.ts names it (a near miss is M<n>).
-func (rs Rings) SegmentAt(p Point) schema.Segment {
+// Segment is a scored segment: its name (Bull, 25, S20, T20, D20, M20 for a miss beside the 20),
+// number, bed and multiplier.
+type Segment struct {
+	Name       string `json:"name"`
+	Number     int    `json:"number"`
+	Bed        string `json:"bed"` // Outside, SingleOuter, Single, Triple, Double
+	Multiplier int    `json:"multiplier"`
+}
+
+// SegmentAt is the segment under p (a near miss is M<n>).
+func (rs Rings) SegmentAt(p Point) Segment {
 	r, num := math.Hypot(p.X, p.Y), numberAt(p)
 	switch {
 	case r <= rs.Bull50:
-		return schema.Segment{Name: "Bull", Number: 50, Bed: schema.SegmentBedDouble, Multiplier: 1}
+		return Segment{Name: "Bull", Number: 50, Bed: "Double", Multiplier: 1}
 	case r <= rs.Bull25:
-		return schema.Segment{Name: "25", Number: 25, Bed: schema.SegmentBedSingle, Multiplier: 1}
+		return Segment{Name: "25", Number: 25, Bed: "Single", Multiplier: 1}
 	case r > 1:
-		return schema.Segment{Name: fmt.Sprintf("M%d", num), Number: num, Bed: schema.SegmentBedOutside, Multiplier: 0}
+		return Segment{Name: fmt.Sprintf("M%d", num), Number: num, Bed: "Outside", Multiplier: 0}
 	case r > rs.Outer:
-		return schema.Segment{Name: fmt.Sprintf("D%d", num), Number: num, Bed: schema.SegmentBedDouble, Multiplier: 2}
+		return Segment{Name: fmt.Sprintf("D%d", num), Number: num, Bed: "Double", Multiplier: 2}
 	case r > rs.Single && r <= rs.Treble:
-		return schema.Segment{Name: fmt.Sprintf("T%d", num), Number: num, Bed: schema.SegmentBedTriple, Multiplier: 3}
+		return Segment{Name: fmt.Sprintf("T%d", num), Number: num, Bed: "Triple", Multiplier: 3}
 	default:
-		return schema.Segment{Name: fmt.Sprintf("S%d", num), Number: num, Bed: schema.SegmentBedSingleOuter, Multiplier: 1}
+		return Segment{Name: fmt.Sprintf("S%d", num), Number: num, Bed: "SingleOuter", Multiplier: 1}
 	}
 }
 
-// DartAt is the dart that landed at p, as dart.detected carries it.
-func (rs Rings) DartAt(p Point) schema.Dart {
+// Dart is a dart that landed: its segment, its score and its tip.
+type Dart struct {
+	Segment Segment `json:"segment"`
+	Score   int     `json:"score"`
+	Tip     Point   `json:"tip"`
+}
+
+// DartAt is the dart that landed at p.
+func (rs Rings) DartAt(p Point) Dart {
 	seg := rs.SegmentAt(p)
-	return schema.Dart{
-		Segment: seg,
-		Score:   seg.Number * int(seg.Multiplier),
-		Coords:  &schema.Coords{X: p.X, Y: p.Y},
-		Polar:   differ.Polar(p.X, p.Y),
-	}
+	return Dart{Segment: seg, Score: seg.Number * seg.Multiplier, Tip: p}
 }
 
 // CalibrationPoints are what a person clicks on each camera view: where the outer double wire

@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
-
-	"dartcade/bridge/internal/differ"
 )
 
-// Source is where a board's events come from, such as its cameras (CameraSource). Run sends event batches on out
-// until ctx ends or the source runs dry, and closes out when it returns: it is out's only sender.
+// Source is where a board's events come from, such as its cameras (CameraSource). Run sends event
+// batches on out until ctx ends or the source runs dry, and closes out when it returns: it is out's
+// only sender.
 type Source interface {
-	Run(ctx context.Context, out chan<- []differ.Event) error
+	Run(ctx context.Context, out chan<- []Event) error
 }
 
 // CameraSource scores darts from camera shots with a Tracker.
@@ -20,7 +19,7 @@ type CameraSource struct {
 	Tracker *Tracker
 }
 
-func (c CameraSource) Run(ctx context.Context, out chan<- []differ.Event) error {
+func (c CameraSource) Run(ctx context.Context, out chan<- []Event) error {
 	defer close(out)
 	for ctx.Err() == nil {
 		s, err := c.Shots.Next()

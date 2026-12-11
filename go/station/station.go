@@ -1,4 +1,4 @@
-package vision
+package station
 
 import (
 	"context"
@@ -17,26 +17,26 @@ import (
 	"sync/atomic"
 	"time"
 
-	"dartcade/bridge/internal/differ"
+	"github.com/W3D3/dartcade-vision/go/vision"
 )
 
-// Station is the prototype on a board: the cameras, the tracker and a local web page to calibrate
-// the cameras, watch what it scores and label it (`bridge vision`). Every settled change goes into
+// Station is the detector on a board: the cameras, the tracker and a local web page to calibrate
+// the cameras, watch what it scores and label it (`dartcade-vision-station`). Every settled change goes into
 // a Dataset, kept in memory or, with a directory, recorded. Nothing leaves the machine: the page is
 // served on the address given.
 type Station struct {
-	Cams    []*Camera
+	Cams    []*vision.Camera
 	Locks   []string // per camera, what LockSettings said
 	CalPath string
 	Data    *Dataset
 	tuning  Tuning
-	Out     chan<- []differ.Event // optional: where the events go
+	Out     chan<- []vision.Event // optional: where the events go
 
 	mu       sync.Mutex
-	cal      Calibration
-	tracker  *Tracker
-	homs     []Homography // the tracker's calibrations
-	closeExt func()       // the external detector's process, if any
+	cal      vision.Calibration
+	tracker  *vision.Tracker
+	homs     []vision.Homography // the tracker's calibrations
+	closeExt func()              // the external detector's process, if any
 	log      []string
 	visit    []VisitDart            // the darts scored in the current (or, until the next first dart, the last) visit
 	lastErr  atomic.Pointer[string] // written from the dataset's background writes too, so no mu
@@ -53,25 +53,6 @@ type VisitDart struct {
 	Confidence string  `json:"confidence"`
 	SpreadMM   float64 `json:"spreadMm"`
 	Labelled   bool    `json:"labelled"` // Segment and Score are a person's label
-}
-
-// onsets is when each camera first sees a dart-sized change in the clip, after its first shot.
-func onsets(det *Detector, clip []Shot) []int64 {
-	if len(clip) < 2 {
-		return nil
-	}
-	out := make([]int64, len(clip[0].View))
-	for cam := range out {
-		out[cam] = -1
-		for _, sh := range clip[1:] {
-			first, now := clip[0].View[cam], sh.View[cam]
-			if len(largestBlob(first, now, det.regionOf(cam, now), det.Threshold)) >= minDartBlob(now) {
-				out[cam] = sh.At.Sub(clip[0].At).Milliseconds()
-				break
-			}
-		}
-	}
-	return out
 }
 
 // visitView is the scoreboard: each dart as labelled if a person labelled it, else as detected.
@@ -132,8 +113,8 @@ func (s *Station) detectorName() string {
 }
 
 // NewStation loads the calibration at calPath and records into data.
-func NewStation(cams []*Camera, calPath string, data *Dataset, tuning Tuning) (*Station, error) {
-	cal, err := LoadCalibration(calPath)
+func NewStation(cams []*vision.Camera, calPath string, data *Dataset, tuning Tuning) (*Station, error) {
+	cal, err := vision.LoadCalibration(calPath)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +126,7 @@ func NewStation(cams []*Camera, calPath string, data *Dataset, tuning Tuning) (*
 
 // Run takes a shot every interval and scores it until ctx ends or a camera stops.
 func (s *Station) Run(ctx context.Context, interval time.Duration) error {
-	live := NewLive(ctx, s.Cams, interval)
+	live := vision.NewLive(ctx, s.Cams, interval)
 	for {
 		shot, err := live.Next()
 		if errors.Is(err, io.EOF) {
@@ -156,7 +137,7 @@ func (s *Station) Run(ctx context.Context, interval time.Duration) error {
 			return err
 		}
 		s.mu.Lock()
-		var evs []differ.Event
+		var evs []vision.Event
 		started := time.Now()
 		if s.tracker != nil {
 			evs = s.tracker.Step(shot)
@@ -184,7 +165,7 @@ func (s *Station) rebuild() {
 		s.closeExt()
 		s.closeExt = nil
 	}
-	hs := make([]Homography, len(s.Cams))
+	hs := make([]vision.Homography, len(s.Cams))
 	for i, c := range s.Cams {
 		cc, ok := s.cal.For(c)
 		if !ok {
@@ -193,7 +174,7 @@ func (s *Station) rebuild() {
 		hs[i] = cc.Board
 	}
 	rings := s.cal.Board()
-	det, err := NewDetector(hs, rings)
+	det, err := vision.NewDetector(hs, rings)
 	if err != nil {
 		s.fail(err)
 		return
@@ -204,18 +185,18 @@ func (s *Station) rebuild() {
 	if s.tuning.Detector != "" {
 		s.closeExt = det.UseExternal(s.tuning.Detector)
 	}
-	s.tracker, s.homs = NewTracker(det), hs
+	s.tracker, s.homs = vision.NewTracker(det), hs
 	if s.tuning.MotionShare > 0 {
 		s.tracker.MotionShare = s.tuning.MotionShare
 	}
-	s.tracker.OnChange = func(index int, before, after []*image.Gray, tip Point, seen []Sighting, found bool, clip []Shot) {
-		var det *Detection
+	s.tracker.OnChange = func(index int, before, after []*image.Gray, tip vision.Point, seen []vision.Sighting, found bool, clip []vision.Shot) {
+		var got *Detection
 		if found {
 			spread, level := rings.Assess(tip, seen)
-			det = &Detection{Tip: tip, Segment: rings.SegmentAt(tip).Name, Sightings: seen, SpreadMM: spread, Confidence: level}
+			got = &Detection{Tip: tip, Segment: rings.SegmentAt(tip).Name, Sightings: seen, SpreadMM: spread, Confidence: level}
 		}
-		rec := s.Data.Add(time.Now(), index, hs, rings, before, after, det, clip)
-		if on := onsets(s.tracker.det, clip); len(on) > 0 {
+		rec := s.Data.Add(time.Now(), index, hs, rings, before, after, got, clip)
+		if on := det.Onsets(clip); len(on) > 0 {
 			s.Data.SetOnsets(rec.ID, on)
 			if slices.Max(on)-slices.Min(on) > 100 || slices.Contains(on, -1) {
 				s.note(fmt.Sprintf("cameras saw %s at different times (ms per camera): %v", rec.ID, on))
@@ -226,7 +207,7 @@ func (s *Station) rebuild() {
 				s.visit = nil
 			}
 			d := rings.DartAt(tip)
-			s.visit = append(s.visit, VisitDart{Record: rec.ID, Segment: d.Segment.Name, Score: d.Score, Confidence: det.Confidence, SpreadMM: det.SpreadMM})
+			s.visit = append(s.visit, VisitDart{Record: rec.ID, Segment: d.Segment.Name, Score: d.Score, Confidence: got.Confidence, SpreadMM: got.SpreadMM})
 		}
 		if !found {
 			s.note("a change no dart was found in")
@@ -284,8 +265,8 @@ func (s *Station) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/calibrate", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Cam    int     `json:"cam"`
-			Clicks []Point `json:"clicks"`
+			Cam    int            `json:"cam"`
+			Clicks []vision.Point `json:"clicks"`
 		}
 		if !readJSON(w, r, &body) {
 			return
@@ -294,7 +275,7 @@ func (s *Station) Handler() http.Handler {
 			http.Error(w, "no such camera", http.StatusBadRequest)
 			return
 		}
-		cc, err := Calibrate(s.Cams[body.Cam].Device.Input, body.Clicks)
+		cc, err := vision.Calibrate(s.Cams[body.Cam].Device.Input, body.Clicks)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -305,8 +286,8 @@ func (s *Station) Handler() http.Handler {
 	// A poor fit is refused (422 with what was found) and the old calibration kept.
 	mux.HandleFunc("POST /api/autocalibrate", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Cam    int   `json:"cam"`
-			Twenty Point `json:"twenty"`
+			Cam    int          `json:"cam"`
+			Twenty vision.Point `json:"twenty"`
 		}
 		if !readJSON(w, r, &body) {
 			return
@@ -324,7 +305,7 @@ func (s *Station) Handler() http.Handler {
 		s.mu.Lock()
 		rings := s.cal.Board()
 		s.mu.Unlock()
-		cc, stats, err := AutoCalibration(cam.Device.Input, img, body.Twenty, rings)
+		cc, stats, err := vision.AutoCalibration(cam.Device.Input, img, body.Twenty, rings)
 		if err != nil {
 			s.mu.Lock()
 			s.note(fmt.Sprintf("camera %d: automatic calibration refused: %v", body.Cam, err))
@@ -350,7 +331,7 @@ func (s *Station) Handler() http.Handler {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
-		rings, homs, stats, err := FitRings(views, homs, rings)
+		rings, homs, stats, err := vision.FitRings(views, homs, rings)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if err != nil {
@@ -360,10 +341,10 @@ func (s *Station) Handler() http.Handler {
 		}
 		cal := s.cal
 		cal.Rings = &rings
-		line := fmt.Sprintf("board fitted: treble %.1f–%.1f mm, double %.1f–170 mm, outer bull %.1f mm;", rings.Single*MMPerUnit, rings.Treble*MMPerUnit, rings.Outer*MMPerUnit, rings.Bull25*MMPerUnit)
+		line := fmt.Sprintf("board fitted: treble %.1f–%.1f mm, double %.1f–170 mm, outer bull %.1f mm;", rings.Single*vision.MMPerUnit, rings.Treble*vision.MMPerUnit, rings.Outer*vision.MMPerUnit, rings.Bull25*vision.MMPerUnit)
 		for i, c := range s.Cams {
 			cc, _ := cal.For(c)
-			cc.Board, cc.ErrorPx, cc.ErrorMM, cc.Edges = homs[i], stats[i].ErrorPx, stats[i].ErrorPx/pxPerMM(homs[i]), stats[i].Points
+			cc.Board, cc.ErrorPx, cc.ErrorMM, cc.Edges = homs[i], stats[i].ErrorPx, stats[i].ErrorPx/vision.PxPerMM(homs[i]), stats[i].Points
 			cal = cal.With(cc, c.Size)
 			line += fmt.Sprintf(" camera %d %.2f px", i, cc.ErrorPx)
 		}
@@ -390,7 +371,7 @@ func (s *Station) Handler() http.Handler {
 			http.Error(w, "not calibrated", http.StatusConflict)
 			return
 		}
-		shot := Shot{At: time.Now(), View: views}
+		shot := vision.Shot{At: time.Now(), View: views}
 		before, index, evs, ok := s.tracker.Missed(shot)
 		if !ok {
 			s.mu.Unlock()
@@ -424,7 +405,7 @@ func (s *Station) Handler() http.Handler {
 }
 
 // keep saves cc as camera i's calibration and answers with it.
-func (s *Station) keep(w http.ResponseWriter, i int, cc CameraCalibration) {
+func (s *Station) keep(w http.ResponseWriter, i int, cc vision.CameraCalibration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cal := s.cal.With(cc, s.Cams[i].Size)
@@ -447,7 +428,7 @@ func (s *Station) keep(w http.ResponseWriter, i int, cc CameraCalibration) {
 func (s *Station) stills(n int) ([]*image.Gray, error) {
 	views := make([]*image.Gray, len(s.Cams))
 	for i, c := range s.Cams {
-		var shots []Shot
+		var shots []vision.Shot
 		var last time.Time
 		for deadline := time.Now().Add(3 * time.Second); len(shots) < n; time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(deadline) {
@@ -455,15 +436,15 @@ func (s *Station) stills(n int) ([]*image.Gray, error) {
 			}
 			if img, at := c.Latest(); img != nil && at != last {
 				last = at
-				shots = append(shots, Shot{View: []*image.Gray{img}})
+				shots = append(shots, vision.Shot{View: []*image.Gray{img}})
 			}
 		}
-		views[i] = average(shots)[0]
+		views[i] = vision.Average(shots)[0]
 	}
 	return views, nil
 }
 
-func (s *Station) camera(i string) (*Camera, bool) {
+func (s *Station) camera(i string) (*vision.Camera, bool) {
 	n, err := strconv.Atoi(i)
 	if err != nil || n < 0 || n >= len(s.Cams) {
 		return nil, false
@@ -472,17 +453,17 @@ func (s *Station) camera(i string) (*Camera, bool) {
 }
 
 type camState struct {
-	Name       string      `json:"name"`
-	Width      int         `json:"width"`
-	Height     int         `json:"height"`
-	Lock       string      `json:"lock"`
-	Frame      bool        `json:"frame"`
-	DelayMs    int64       `json:"delayMs"` // how far behind its frames arrive; 0: unknown
-	Calibrated bool        `json:"calibrated"`
-	Homography *Homography `json:"homography,omitempty"`
-	ErrorPx    float64     `json:"errorPx"`
-	ErrorMM    float64     `json:"errorMm"`
-	Edges      int         `json:"edges"` // > 0: calibrated automatically, on this many edges
+	Name       string             `json:"name"`
+	Width      int                `json:"width"`
+	Height     int                `json:"height"`
+	Lock       string             `json:"lock"`
+	Frame      bool               `json:"frame"`
+	DelayMs    int64              `json:"delayMs"` // how far behind its frames arrive; 0: unknown
+	Calibrated bool               `json:"calibrated"`
+	Homography *vision.Homography `json:"homography,omitempty"`
+	ErrorPx    float64            `json:"errorPx"`
+	ErrorMM    float64            `json:"errorMm"`
+	Edges      int                `json:"edges"` // > 0: calibrated automatically, on this many edges
 }
 
 // autoWarnPx is the fit above which the page asks to check an automatic calibration by eye: good
@@ -534,7 +515,7 @@ func (s *Station) state(page int, darts bool, selected string) any {
 		"cams": cams, "status": status, "phase": phase, "log": s.log, "error": s.lastError(), "visit": s.visitView(), "stepMs": s.stepMs, "gapMs": s.gapMs, "detector": s.detectorName(),
 		"records": pageOf(all, page), "total": len(all), "page": page, "pageSize": pageSize, "latest": latest, "rings": s.cal.Board(),
 		"selected": sel, "selectedPage": selPage,
-		"targets": CalibrationPoints(), "autoWarnPx": autoWarnPx,
+		"targets": vision.CalibrationPoints(), "autoWarnPx": autoWarnPx,
 	}
 }
 

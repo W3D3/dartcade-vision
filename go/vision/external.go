@@ -4,7 +4,7 @@ import (
 	"image"
 	"log/slog"
 
-	"dartcade/bridge/internal/detect"
+	"github.com/W3D3/dartcade-vision/go/detect"
 )
 
 // UseExternal makes d locate darts with the dartcade-vision binary at bin, started on the first

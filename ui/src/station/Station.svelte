@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The vision page (`bridge vision`): the cameras and their calibration, what the tracker scores,
+  // The vision page (`dartcade-vision-station`): the cameras and their calibration, what the tracker scores,
   // and labelling what it got wrong. ?screen: the board's own monitor, status and scoreboard only.
   import { CircleAlert, Crosshair, Eye, EyeOff, LoaderCircle, RotateCcw, Target, X } from '@lucide/svelte'
   import { Anything, DartRecord, get, post, refusalOf, Rings, StationState, type Point } from '$lib/api'
@@ -177,7 +177,7 @@
 {#if !station}
   <main class="grid h-dvh place-items-center text-text-dim">
     {#if unreachable}<span
-        ><CircleAlert class="mr-2 inline text-live" size={18} />The bridge doesn't answer. Is <code>bridge vision</code> running?</span
+        ><CircleAlert class="mr-2 inline text-live" size={18} />The station doesn't answer. Is <code>dartcade-vision-station</code> running?</span
       >
     {:else}<LoaderCircle class="animate-spin" />{/if}
   </main>
@@ -248,7 +248,7 @@
   {#if unreachable || station.error || notice || fitting}
     <div class="flex flex-col gap-2 px-4 pt-3">
       {#if unreachable}<p class="rounded-lg border border-danger-line bg-live-soft px-3 py-2 text-sm text-danger-text">
-          The bridge stopped answering. Showing what it said last.
+          The station stopped answering. Showing what it said last.
         </p>{/if}
       {#if station.error}<p class="rounded-lg border border-danger-line bg-live-soft px-3 py-2 text-sm text-danger-text">
           {station.error}

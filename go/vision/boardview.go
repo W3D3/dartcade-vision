@@ -6,16 +6,21 @@ import (
 	"math"
 )
 
-// BoardView is every camera's frames warped top-down onto the board (the same frame as
-// WarpedStill(size): r = 1 at size/3) and laid over each other, for a person to click a dart's tip
+// topDown is the homography of a top-down view of the board size pixels wide.
+func topDown(size int) Homography {
+	f := float64(size)
+	return Homography{f / 3, 0, f / 2, 0, -f / 3, f / 2, 0, 0, 1}
+}
+
+// BoardView is every camera's frames warped top-down onto the board (r = 1 at size/3, the bull in
+// the middle; see topDown) and laid over each other, for a person to click a dart's tip
 // on. The board is the cameras' mean after frame, dimmed; on top, what changed in each camera
 // between before and after is painted in that camera's colour (red, green, blue). Only the tip lies
 // on the board plane, so only there do the cameras' changes meet: the tip shows white where the
 // three colours add up, the barrels and flights fan out in one colour each.
 func BoardView(before, after []*image.Gray, homs []Homography, size int) *image.RGBA {
 	out := image.NewRGBA(image.Rect(0, 0, size, size))
-	toPixel := WarpedStill(size)
-	inv, _ := toPixel.Inverse() // WarpedStill is always invertible
+	inv, _ := topDown(size).Inverse() // always invertible
 	tints := []color.RGBA{{255, 60, 60, 0}, {60, 255, 60, 0}, {70, 120, 255, 0}}
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {

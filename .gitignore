@@ -3,3 +3,6 @@ result
 .direnv/
 /target
 /dist
+# The station's pages, built from go/station/pages (npm run build), not committed
+/go/station/ui/*
+!/go/station/ui/missing.html

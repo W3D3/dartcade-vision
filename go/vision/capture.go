@@ -20,8 +20,8 @@ import (
 
 // Capture runs one ffmpeg per camera on every OS (v4l2 on Linux, DirectShow on Windows,
 // AVFoundation on macOS): ffmpeg decodes the cameras' MJPEG with its own fast decoder and hands
-// over raw grayscale frames, so the bridge stays a static, cgo-free binary. ffmpeg must be
-// installed. On Linux the bridge also locks exposure and white balance (controls_linux.go).
+// over raw grayscale frames, so the Go stays static and cgo-free. ffmpeg must be
+// installed. On Linux LockSettings also locks exposure and white balance (controls_linux.go).
 
 // Device is a camera as ffmpeg opens it.
 type Device struct {
@@ -100,7 +100,7 @@ func ffmpegArgs(goos string, dev Device, s Size) []string {
 	switch goos {
 	case "linux":
 		// Each frame stamped with when the camera took it (wall clock), and logged (showinfo, at
-		// info level), so the bridge can measure how far behind each camera's frames arrive
+		// info level), so Delay can measure how far behind each camera's frames arrive
 		args[2] = "info"
 		args = append(args, "-f", "v4l2", "-input_format", "mjpeg", "-video_size", mode, "-framerate", "30", "-ts", "mono2abs", "-copyts")
 		// showinfo first: its pts is then in the camera's microseconds (-copyts keeps them, not rebased
@@ -167,6 +167,20 @@ func openWith(ctx context.Context, goos string, dev Device, s Size) (*Camera, er
 
 func newCamera(dev Device, s Size) *Camera {
 	return &Camera{Device: dev, Size: s, done: make(chan struct{})}
+}
+
+// ReadCamera is a camera whose raw 8-bit gray frames come from r instead of ffmpeg, such as
+// synthetic ones. Its stream ends with r.
+func ReadCamera(dev Device, s Size, r io.Reader) *Camera {
+	c := newCamera(dev, s)
+	go func() {
+		err := c.read(r)
+		c.mu.Lock()
+		c.err = err
+		c.mu.Unlock()
+		close(c.done)
+	}()
+	return c
 }
 
 // read splits the raw stream into frames.

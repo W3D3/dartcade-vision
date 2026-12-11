@@ -1,4 +1,4 @@
-package vision
+package station
 
 import (
 	"bytes"
@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/W3D3/dartcade-vision/go/vision"
 )
 
 // The prototype as on a board, with synthetic frames streamed in place of ffmpeg's: calibrate each
@@ -22,14 +24,13 @@ import (
 func TestStationScoresAndRecordsADart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	rig := SynthRig(320, 180)
-	var darts atomic.Pointer[[]SynthDart]
-	darts.Store(&[]SynthDart{})
-	cams := make([]*Camera, len(rig))
+	rig := vision.SynthRig(320, 180)
+	var darts atomic.Pointer[[]vision.SynthDart]
+	darts.Store(&[]vision.SynthDart{})
+	cams := make([]*vision.Camera, len(rig))
 	for i, rc := range rig {
-		cams[i] = newCamera(Device{Name: fmt.Sprint("cam", i), Input: fmt.Sprint("cam", i)}, Size{320, 180, 30})
 		r, w := io.Pipe()
-		go cams[i].read(r)
+		cams[i] = vision.ReadCamera(vision.Device{Name: fmt.Sprint("cam", i), Input: fmt.Sprint("cam", i)}, vision.Size{Width: 320, Height: 180, FPS: 30}, r)
 		go func() {
 			rng := rand.New(rand.NewPCG(uint64(i), 9))
 			for ctx.Err() == nil {
@@ -56,8 +57,8 @@ func TestStationScoresAndRecordsADart(t *testing.T) {
 	t.Cleanup(func() { cancel(); <-ran; data.Wait() }) // before the temp dir goes
 
 	for i, rc := range rig {
-		var clicks []Point
-		for _, p := range CalibrationPoints() {
+		var clicks []vision.Point
+		for _, p := range vision.CalibrationPoints() {
 			clicks = append(clicks, rc.Board.Apply(p))
 		}
 		post(t, srv.URL+"/api/calibrate", map[string]any{"cam": i, "clicks": clicks})
@@ -90,13 +91,13 @@ func TestStationScoresAndRecordsADart(t *testing.T) {
 		t.Errorf("camera 2: %+v", s.Cams[2])
 	}
 
-	tip := Point{0.02, 0.6}
-	darts.Store(&[]SynthDart{{Tip: tip}})
+	tip := vision.Point{X: 0.02, Y: 0.6}
+	darts.Store(&[]vision.SynthDart{{Tip: tip}})
 	s = waitFor("the dart", func(s state) bool { return len(s.Records) == 1 })
 	if d := s.Records[0].Detected; d == nil || d.Segment != "T20" || len(d.Sightings) != 3 {
 		t.Errorf("dart %+v", d)
 	}
-	darts.Store(&[]SynthDart{{Tip: tip}, {Tip: Point{-0.789, -0.573}, Turn: 0.2}})
+	darts.Store(&[]vision.SynthDart{{Tip: tip}, {Tip: vision.Point{X: -0.789, Y: -0.573}, Turn: 0.2}})
 	s = waitFor("the second dart", func(s state) bool { return len(s.Records) == 2 })
 	// Newest first
 	if d := s.Records[0].Detected; d == nil || d.Segment != "D16" || s.Records[0].Index != 1 {
@@ -176,7 +177,7 @@ func TestStationPagesRecords(t *testing.T) {
 		if i%10 == 0 { // a dart now and then, glints in between
 			det = &Detection{Segment: "T20"}
 		}
-		data.Add(time.Unix(int64(i), 0), 0, nil, StandardRings, nil, nil, det, nil)
+		data.Add(time.Unix(int64(i), 0), 0, nil, vision.StandardRings, nil, nil, det, nil)
 	}
 	recs := data.Records()
 	data.Mark(recs[5].ID, LabelMiss) // a labelled miss counts as a dart thrown
@@ -220,10 +221,9 @@ func TestStationPagesRecords(t *testing.T) {
 // Auto: a click on the 20 in the camera's latest frame calibrates it and saves it; a click on the 1
 // is refused with what was found, and the calibration it had stays.
 func TestStationAutoCalibrates(t *testing.T) {
-	rc := SynthRig(1280, 720)[0]
-	cam := newCamera(Device{Name: "cam0", Input: "cam0"}, Size{1280, 720, 30})
+	rc := vision.SynthRig(1280, 720)[0]
 	r, w := io.Pipe()
-	go cam.read(r)
+	cam := vision.ReadCamera(vision.Device{Name: "cam0", Input: "cam0"}, vision.Size{Width: 1280, Height: 720, FPS: 30}, r)
 	go w.Write(rc.Render(nil, 1, 2, rand.New(rand.NewPCG(5, 6))).Pix)
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if img, _ := cam.Latest(); img != nil {
@@ -235,24 +235,24 @@ func TestStationAutoCalibrates(t *testing.T) {
 	}
 	data, _ := OpenDataset("")
 	calPath := filepath.Join(t.TempDir(), "vision.json")
-	st, err := NewStation([]*Camera{cam}, calPath, data, Tuning{})
+	st, err := NewStation([]*vision.Camera{cam}, calPath, data, Tuning{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(st.Handler())
 	defer srv.Close()
 
-	post(t, srv.URL+"/api/autocalibrate", map[string]any{"cam": 0, "twenty": rc.Project(Point{0, 0.78})})
-	cal, err := LoadCalibration(calPath)
+	post(t, srv.URL+"/api/autocalibrate", map[string]any{"cam": 0, "twenty": rc.Project(vision.Point{X: 0, Y: 0.78})})
+	cal, err := vision.LoadCalibration(calPath)
 	if err != nil || len(cal.Cameras) != 1 {
 		t.Fatalf("saved %+v, %v", cal, err)
 	}
 	got := cal.Cameras[0]
-	if off := errorAgainst(got.Board, rc.Project); got.Edges < minAutoPoints || off > 1.5 {
+	if off := errorAgainst(got.Board, rc.Project); got.Edges < 600 || off > 1.5 {
 		t.Errorf("calibrated on %d edges, %.2f px off", got.Edges, off)
 	}
 
-	raw, _ := json.Marshal(map[string]any{"cam": 0, "twenty": rc.Project(Point{0.28, 0.72})})
+	raw, _ := json.Marshal(map[string]any{"cam": 0, "twenty": rc.Project(vision.Point{X: 0.28, Y: 0.72})})
 	res, err := http.Post(srv.URL+"/api/autocalibrate", "application/json", bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +265,7 @@ func TestStationAutoCalibrates(t *testing.T) {
 	if res.StatusCode != http.StatusUnprocessableEntity || refused.Error == "" {
 		t.Errorf("a click on the 1: %d %+v", res.StatusCode, refused)
 	}
-	if after, _ := LoadCalibration(calPath); after.Cameras[0].Board != got.Board {
+	if after, _ := vision.LoadCalibration(calPath); after.Cameras[0].Board != got.Board {
 		t.Error("a refused calibration replaced the saved one")
 	}
 }

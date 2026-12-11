@@ -269,6 +269,25 @@ const sliverShare = 15
 
 func minDartBlob(img *image.Gray) int { return int(dartBlob * float64(len(img.Pix))) }
 
+// Onsets is when each camera first sees a dart-sized change in the clip, after its first shot.
+func (d *Detector) Onsets(clip []Shot) []int64 {
+	if len(clip) < 2 {
+		return nil
+	}
+	out := make([]int64, len(clip[0].View))
+	for cam := range out {
+		out[cam] = -1
+		for _, sh := range clip[1:] {
+			first, now := clip[0].View[cam], sh.View[cam]
+			if len(largestBlob(first, now, d.regionOf(cam, now), d.Threshold)) >= minDartBlob(now) {
+				out[cam] = sh.At.Sub(clip[0].At).Milliseconds()
+				break
+			}
+		}
+	}
+	return out
+}
+
 // Empty reports whether no camera sees anything dart-sized that differs from the empty board.
 func (d *Detector) Empty(empty, now []*image.Gray) bool {
 	for cam := range now {

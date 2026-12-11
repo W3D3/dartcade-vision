@@ -4,12 +4,9 @@ import (
 	"fmt"
 	"image"
 	"math/rand/v2"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
-
-	"dartcade/bridge/internal/schema"
 )
 
 // A change only one camera sees can't be scored, but it is still a change of the board: the tracker
@@ -38,8 +35,8 @@ func TestTrackerReportsChangesItCannotScore(t *testing.T) {
 		for range 4 {
 			at = at.Add(time.Second / 15)
 			for _, e := range tr.Step(Shot{At: at, View: views}) {
-				if d, ok := e.Data.(*schema.DartDetectedData); ok {
-					scored = append(scored, d.Dart.Segment.Name)
+				if e.Kind == DartDetected {
+					scored = append(scored, e.Dart.Segment.Name)
 				}
 			}
 		}
@@ -126,7 +123,7 @@ func TestTrackerTakeoutDartByDart(t *testing.T) {
 }
 
 // Each change comes with its clip: from the two still shots before the motion, through the impact,
-// to the shot it settled on, and a dataset keeps it.
+// to the shot it settled on.
 func TestTrackerKeepsTheClipOfAChange(t *testing.T) {
 	rng := rand.New(rand.NewPCG(37, 38))
 	rig := SynthRig(320, 180)
@@ -156,16 +153,6 @@ func TestTrackerKeepsTheClipOfAChange(t *testing.T) {
 			}
 			return ms
 		}())
-	}
-	dir := t.TempDir()
-	ds, _ := OpenDataset(dir)
-	rec := ds.Add(time.Now(), 0, calibrations(rig), StandardRings, clip[0].View, clip[len(clip)-1].View, nil, clip)
-	if len(rec.ClipMs) != len(clip) || rec.ClipMs[0] != 0 {
-		t.Errorf("clip times %v", rec.ClipMs)
-	}
-	ds.Wait()
-	if files, _ := filepath.Glob(filepath.Join(dir, rec.ID, "clip-*")); len(files) != 3*len(clip) {
-		t.Errorf("%d clip files written, want %d", len(files), 3*len(clip))
 	}
 }
 
@@ -276,12 +263,12 @@ func TestAverageOfStillShots(t *testing.T) {
 		copy(g.Pix, vals)
 		return Shot{View: []*image.Gray{g}}
 	}
-	got := average([]Shot{shot(10, 0, 255), shot(20, 1, 255), shot(31, 1, 254)})[0].Pix
+	got := Average([]Shot{shot(10, 0, 255), shot(20, 1, 255), shot(31, 1, 254)})[0].Pix
 	if want := []uint8{20, 1, 255}; !slices.Equal(got, want) { // 61/3, 2/3, 764/3 rounded
 		t.Errorf("average %v, want %v", got, want)
 	}
 	one := shot(7, 8)
-	if average([]Shot{one})[0] != one.View[0] {
+	if Average([]Shot{one})[0] != one.View[0] {
 		t.Error("a single shot should be passed through")
 	}
 }

@@ -1,4 +1,4 @@
-package vision
+package station
 
 import (
 	"encoding/json"
@@ -12,11 +12,13 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/W3D3/dartcade-vision/go/vision"
 )
 
-// A dataset is a directory of darts recorded straight from the board's cameras by `bridge vision
-// --record`, with nothing else involved, labelled by a person (live on the vision page or later
-// with `bridge vision label`):
+// A dataset is a directory of darts recorded straight from the board's cameras by
+// `dartcade-vision-station --record`, labelled by a person (live on the station's page or later
+// with `dartcade-vision-station label`):
 //
 //	dataset.json            provenance (DatasetInfo)
 //	<id>/before-<cam>.png   each camera before the change, lossless gray
@@ -43,10 +45,10 @@ type Record struct {
 	Index int       `json:"index"` // the dart's place in its visit, as the tracker counted
 	// Homographies are each camera's calibration (board → image) when it was recorded, so a
 	// recalibration later in the session doesn't move its labels.
-	Homographies []Homography `json:"homographies"`
-	Rings        *Rings       `json:"rings,omitempty"` // the board's when it was recorded; nil: the regulation sizes
-	Detected     *Detection   `json:"detected"`        // nil: the detector found no dart
-	Label        *Label       `json:"label,omitempty"`
+	Homographies []vision.Homography `json:"homographies"`
+	Rings        *vision.Rings       `json:"rings,omitempty"` // the board's when it was recorded; nil: the regulation sizes
+	Detected     *Detection          `json:"detected"`        // nil: the detector found no dart
+	Label        *Label              `json:"label,omitempty"`
 	// ClipMs is when each shot of the clip (clip-NN-<cam>.jpg) was taken, in milliseconds after the
 	// first: the shots from just before the change began until it settled.
 	ClipMs []int64 `json:"clipMs,omitempty"`
@@ -57,11 +59,11 @@ type Record struct {
 
 // Detection is what the detector made of it.
 type Detection struct {
-	Tip        Point      `json:"tip"`
-	Segment    string     `json:"segment"`
-	Sightings  []Sighting `json:"sightings"`
-	SpreadMM   float64    `json:"spreadMm"`   // see Assess
-	Confidence string     `json:"confidence"` // see Assess
+	Tip        vision.Point      `json:"tip"`
+	Segment    string            `json:"segment"`
+	Sightings  []vision.Sighting `json:"sightings"`
+	SpreadMM   float64           `json:"spreadMm"`   // see Assess
+	Confidence string            `json:"confidence"` // see Assess
 }
 
 // Label kinds.
@@ -79,17 +81,17 @@ const (
 // through the record's homographies is averaged over the cameras clicked); the latest way wins.
 // Tip is the board position either way.
 type Label struct {
-	Kind    string  `json:"kind"`
-	Board   *Point  `json:"board,omitempty"`
-	Clicks  []Click `json:"clicks,omitempty"`
-	Tip     *Point  `json:"tip,omitempty"`
-	Segment string  `json:"segment,omitempty"`
+	Kind    string        `json:"kind"`
+	Board   *vision.Point `json:"board,omitempty"`
+	Clicks  []Click       `json:"clicks,omitempty"`
+	Tip     *vision.Point `json:"tip,omitempty"`
+	Segment string        `json:"segment,omitempty"`
 }
 
 // Click is the tip as clicked on one camera's after frame.
 type Click struct {
-	Cam   int   `json:"cam"`
-	Pixel Point `json:"pixel"`
+	Cam   int          `json:"cam"`
+	Pixel vision.Point `json:"pixel"`
 }
 
 // Dataset is the records of one directory, or in memory only (dir empty: nothing is written).
@@ -153,7 +155,7 @@ func (d *Dataset) Dir() string { return d.dir }
 
 // Add records a change: its frames are written in the background (they are never written to again,
 // so no copy), its record.json last.
-func (d *Dataset) Add(at time.Time, index int, homs []Homography, rings Rings, before, after []*image.Gray, det *Detection, clip []Shot) *Record {
+func (d *Dataset) Add(at time.Time, index int, homs []vision.Homography, rings vision.Rings, before, after []*image.Gray, det *Detection, clip []vision.Shot) *Record {
 	d.mu.Lock()
 	r := &Record{ID: fmt.Sprintf("%s-%04d", at.Format("20060102-150405"), len(d.records)+1), At: at, Index: index, Homographies: homs, Rings: &rings, Detected: det}
 	for _, s := range clip {
@@ -225,8 +227,8 @@ func (d *Dataset) Frames(id string) (before, after []*image.Gray, err error) {
 		return nil, nil, fmt.Errorf("vision: the frames of %s are no longer kept", id)
 	}
 	for cam := range r.Homographies {
-		b, errB := readGray(d.FramePath(id, "before", cam))
-		a, errA := readGray(d.FramePath(id, "after", cam))
+		b, errB := vision.ReadGray(d.FramePath(id, "before", cam))
+		a, errA := vision.ReadGray(d.FramePath(id, "after", cam))
 		if err := errors.Join(errB, errA); err != nil {
 			return nil, nil, err
 		}
@@ -283,7 +285,7 @@ func (d *Dataset) Records() []Record {
 
 // Click sets the tip as clicked on cam (replacing that camera's earlier click) and returns the
 // record as it now is.
-func (d *Dataset) Click(id string, cam int, px Point) (Record, error) {
+func (d *Dataset) Click(id string, cam int, px vision.Point) (Record, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	r, err := d.find(id)
@@ -309,7 +311,7 @@ func (d *Dataset) Click(id string, cam int, px Point) (Record, error) {
 }
 
 // ClickBoard sets the tip as clicked on the board view, replacing any camera clicks.
-func (d *Dataset) ClickBoard(id string, p Point) (Record, error) {
+func (d *Dataset) ClickBoard(id string, p vision.Point) (Record, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	r, err := d.find(id)
@@ -321,7 +323,7 @@ func (d *Dataset) ClickBoard(id string, p Point) (Record, error) {
 	return *r, nil
 }
 
-// SetSegment labels a record with only its segment, as board.ts names them (T20, S5, 25, Bull, …).
+// SetSegment labels a record with only its segment, as the scores name them (T20, S5, 25, Bull, …).
 func (d *Dataset) SetSegment(id, segment string) (Record, error) {
 	if !validSegment(segment) {
 		return Record{}, fmt.Errorf("vision: no segment %q", segment)
@@ -382,26 +384,26 @@ func (d *Dataset) Mark(id, kind string) (Record, error) {
 }
 
 // tipOfClicks is the mean board position of the clicks.
-func tipOfClicks(clicks []Click, homs []Homography) (Point, error) {
-	var sum Point
+func tipOfClicks(clicks []Click, homs []vision.Homography) (vision.Point, error) {
+	var sum vision.Point
 	for _, c := range clicks {
 		inv, err := homs[c.Cam].Inverse()
 		if err != nil {
-			return Point{}, err
+			return vision.Point{}, err
 		}
 		p := inv.Apply(c.Pixel)
 		sum.X, sum.Y = sum.X+p.X, sum.Y+p.Y
 	}
 	n := float64(len(clicks))
-	return Point{sum.X / n, sum.Y / n}, nil
+	return vision.Point{X: sum.X / n, Y: sum.Y / n}, nil
 }
 
 // Board is the board's rings when r was recorded.
-func (r Record) Board() Rings {
+func (r Record) Board() vision.Rings {
 	if r.Rings != nil {
 		return *r.Rings
 	}
-	return StandardRings
+	return vision.StandardRings
 }
 
 // ErrorMM is how far the detector's tip is from the label's, in millimetres; NaN when either has no tip.
@@ -409,7 +411,7 @@ func (r Record) ErrorMM() float64 {
 	if r.Detected == nil || r.Label == nil || r.Label.Tip == nil {
 		return math.NaN()
 	}
-	return math.Hypot(r.Detected.Tip.X-r.Label.Tip.X, r.Detected.Tip.Y-r.Label.Tip.Y) * MMPerUnit
+	return math.Hypot(r.Detected.Tip.X-r.Label.Tip.X, r.Detected.Tip.Y-r.Label.Tip.Y) * vision.MMPerUnit
 }
 
 func (d *Dataset) find(id string) (*Record, error) {

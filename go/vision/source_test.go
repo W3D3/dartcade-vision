@@ -10,9 +10,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"dartcade/bridge/internal/differ"
-	"dartcade/bridge/internal/schema"
 )
 
 // A recorded visit, replayed from disk through the camera source: two darts, a hand pulling them,
@@ -51,7 +48,7 @@ func TestCameraSourceReplaysAVisit(t *testing.T) {
 	}
 	replay.Interval = time.Second / 15 // the shots above come in fours: 0.27 s each
 	det, _ := NewDetector(calibrations(rig), StandardRings)
-	out := make(chan []differ.Event, 16)
+	out := make(chan []Event, 16)
 	tr := NewTracker(det)
 	tr.MotionShare = 0.0005 // at 320×180 a dart is a smaller share of the board than at 720p
 	if err := (CameraSource{Shots: replay, Tracker: tr}).Run(context.Background(), out); err != nil {
@@ -61,8 +58,8 @@ func TestCameraSourceReplaysAVisit(t *testing.T) {
 	for batch := range out {
 		for _, e := range batch {
 			s := e.Kind
-			if d, ok := e.Data.(*schema.DartDetectedData); ok {
-				s += fmt.Sprintf(" %d %s", d.Index, d.Dart.Segment.Name)
+			if e.Kind == DartDetected {
+				s += fmt.Sprintf(" %d %s", e.Index, e.Dart.Segment.Name)
 			}
 			got = append(got, s)
 		}

@@ -1,4 +1,4 @@
-// The same strict, type-aware rules as backend/frontend: no type assertions, no any, no non-null assertions.
+// The same strict, type-aware rules as dartcade's frontend: no type assertions, no any, no non-null assertions.
 import tseslint from 'typescript-eslint'
 import svelte from 'eslint-plugin-svelte'
 import globals from 'globals'

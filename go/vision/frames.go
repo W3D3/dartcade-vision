@@ -86,7 +86,7 @@ func (r *Replay) Next() (Shot, error) {
 	}
 	s := Shot{At: r.Start.Add(time.Duration(r.next) * r.Interval)}
 	for _, path := range r.files[r.next] {
-		g, err := readGray(path)
+		g, err := ReadGray(path)
 		if err != nil {
 			return Shot{}, err
 		}
@@ -96,7 +96,7 @@ func (r *Replay) Next() (Shot, error) {
 	return s, nil
 }
 
-func readGray(path string) (*image.Gray, error) {
+func ReadGray(path string) (*image.Gray, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
