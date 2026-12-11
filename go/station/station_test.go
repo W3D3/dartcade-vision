@@ -34,8 +34,13 @@ func TestStationScoresAndRecordsADart(t *testing.T) {
 		cams[i] = vision.ReadCamera(vision.Device{Name: fmt.Sprint("cam", i), Input: fmt.Sprint("cam", i)}, vision.Size{Width: 1280, Height: 720, FPS: 30}, r)
 		go func() {
 			rng := rand.New(rand.NewPCG(uint64(i), 9))
+			var shown *[]vision.SynthDart
+			var frame []byte
 			for ctx.Err() == nil {
-				w.Write(rc.Render(*darts.Load(), 1, 2, rng).Pix)
+				if now := darts.Load(); now != shown { // a 720p render is slow under -race: once per board
+					shown, frame = now, rc.Render(*now, 1, 2, rng).Pix
+				}
+				w.Write(frame)
 				time.Sleep(10 * time.Millisecond)
 			}
 			w.Close()
