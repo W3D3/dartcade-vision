@@ -147,7 +147,11 @@ OpenCV. The calibration is tested on synthetic boards. A `v*` tag attaches the b
 release as `dartcade-vision-<os>-<arch>`.
 
 A `station` job builds and checks the pages, then runs `go vet` and `go test -race` over the Go
-module with the pages embedded, against the Linux binary.
+module with the pages embedded, against the Linux binary. It also builds the station for each
+platform, attached to a `v*` tag's release as `dartcade-vision-station-<os>-<arch>`.
+
+To release, tag the same commit twice: `vX.Y.Z` for the binaries and `go/vX.Y.Z` for the Go module,
+which lives in `go/`. The bridge pins both.
 
 ## Benchmark
 
