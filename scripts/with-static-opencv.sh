@@ -26,11 +26,10 @@ case "$(uname -m)" in
 esac
 # On a Mac, ARCH=amd64 or arm64 builds for that architecture whatever the machine's (CI builds the
 # Intel binary on an Apple Silicon runner, and its tests run under Rosetta).
-cmake_arch=()
+osx_arch=""
 if [[ $os == darwin && -n ${ARCH:-} && $ARCH != "$arch" ]]; then
   arch=$ARCH
-  apple=$([[ $arch == amd64 ]] && echo x86_64 || echo arm64)
-  cmake_arch=(-DCMAKE_OSX_ARCHITECTURES="$apple")
+  osx_arch=$([[ $arch == amd64 ]] && echo x86_64 || echo arm64)
   export CARGO_BUILD_TARGET=$([[ $arch == amd64 ]] && echo x86_64 || echo aarch64)-apple-darwin
 fi
 winpath() { if [[ $os == windows ]]; then cygpath -m "$1"; else echo "$1"; fi; }
@@ -46,7 +45,7 @@ if [[ ! -d $prefix ]]; then
   # OpenMP (one OpenCV thread per camera, see Board::detect) and no optional accelerators that
   # would add libraries of their own.
   cmake -S "$src" -B "target/opencv-build-$os-$arch" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$(winpath "$prefix")" "${cmake_arch[@]}" \
+    -DCMAKE_INSTALL_PREFIX="$(winpath "$prefix")" ${osx_arch:+-DCMAKE_OSX_ARCHITECTURES=$osx_arch} \
     -DBUILD_LIST=core,imgproc,calib3d -DBUILD_SHARED_LIBS=OFF -DBUILD_WITH_STATIC_CRT=ON -DBUILD_ZLIB=ON \
     -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF \
     -DBUILD_JAVA=OFF -DBUILD_opencv_python3=OFF \

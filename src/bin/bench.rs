@@ -1,9 +1,10 @@
 //! Benchmark the detector on a labelled Dartcade vision dataset.
 //!
-//!   bench DATASET OUT [--calibrate] [--min-right PCT] [--go-junit GO_JUNIT] [--repeat N] [--cv-threads N]
+//!   bench DATASET OUT [--calibrate] [--min-right PCT] [--against JUNIT] [--repeat N] [--cv-threads N]
 //!
 //! Prints the tallies, writes OUT/junit.xml (one test per dart, named "<id> <label segment>")
-//! and OUT/darts.tsv, and with --go-junit lists the darts the two detectors disagree on.
+//! and OUT/darts.tsv. --against JUNIT, an earlier run's report, also writes OUT/against.md: the
+//! two runs' scores, the darts that fail now but didn't then, and the ones fixed.
 //! --calibrate calibrates every camera anew for each calibration the dataset was recorded with:
 //! from its first empty board and a click where that calibration puts the 20, then the rings
 //! measured. It prints how far that lands from the recorded calibration and scores the darts with it.
@@ -19,7 +20,6 @@ use dartcade_vision::geometry::{BoardPoint, Homography, ImagePoint};
 use dartcade_vision::scoring::Rings;
 use dartcade_vision::{Board, Outcome};
 use opencv::core::Mat;
-use opencv::imgcodecs;
 use opencv::prelude::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -59,10 +59,14 @@ fn load_records(dataset: &Path) -> Vec<Record> {
         .collect()
 }
 
+/// An 8-bit gray PNG, as the bridge records them.
 fn gray(path: &Path) -> Mat {
-    let m = imgcodecs::imread(path.to_str().unwrap(), imgcodecs::IMREAD_GRAYSCALE).expect("imread");
-    assert!(!m.empty(), "missing image {}", path.display());
-    m
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().expect("png");
+    let mut buf = vec![0; reader.output_buffer_size().expect("png size")];
+    let info = reader.next_frame(&mut buf).expect("png");
+    assert!(info.color_type == png::ColorType::Grayscale && info.bit_depth == png::BitDepth::Eight, "{}: not 8-bit gray", path.display());
+    Mat::new_rows_cols_with_data(info.height as i32, info.width as i32, &buf[..info.buffer_size()]).unwrap().try_clone().unwrap()
 }
 
 fn point(v: &Value) -> Option<BoardPoint> {
@@ -78,6 +82,18 @@ struct Dart {
     err_mm: Option<f64>,
     ms: f64,
     detail: String,
+}
+
+impl Dart {
+    /// What was found against the label.
+    fn message(&self) -> String {
+        let label = self.name.split(' ').nth(1).unwrap_or("");
+        match (&self.detected, self.err_mm) {
+            (None, _) => format!("no dart found, label {label}"),
+            (Some(s), Some(e)) => format!("detected {s}, label {label}, {e:.1} mm off"),
+            (Some(s), None) => format!("detected {s}, label {label}"),
+        }
+    }
 }
 
 /// The label kinds scored: a dart placed by its tip or by its segment, a dart that missed the
@@ -118,16 +134,48 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// Test name -> passed, from a JUnit file written by either bench.
-fn read_junit(path: &Path) -> BTreeMap<String, bool> {
-    let xml = std::fs::read_to_string(path).expect("read go junit");
+/// Test name -> its failure message (`None`: passed), from a JUnit file this bench wrote.
+fn read_junit(path: &Path) -> BTreeMap<String, Option<String>> {
+    let xml = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let unescape = |s: &str| s.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let attr = |s: &str, a: &str| s.split(&format!(" {a}=\"")).nth(1).and_then(|s| s.split('"').next()).map(unescape);
     let mut out = BTreeMap::new();
     for case in xml.split("<testcase ").skip(1) {
-        let name = case.split(" name=\"").nth(1).and_then(|s| s.split('"').next()).unwrap_or("").to_string();
         let body = case.split("</testcase>").next().unwrap_or("");
-        out.insert(name, !body.contains("<failure"));
+        let failure = body.split_once("<failure").map(|(_, f)| attr(f, "message").unwrap_or_default());
+        out.insert(attr(case, "name").unwrap_or_default(), failure);
     }
     out
+}
+
+/// This run against an earlier one, as Markdown: the scores, the darts that fail now but didn't
+/// then, and the ones fixed.
+fn against(base: &BTreeMap<String, Option<String>>, darts: &[Dart]) -> String {
+    let right = |n: usize, of: usize| format!("{:.1}% ({n} of {of})", 100.0 * n as f64 / of.max(1) as f64);
+    let now = darts.iter().filter(|d| d.right).count();
+    let then = base.values().filter(|f| f.is_none()).count();
+    let delta = now as f64 / darts.len().max(1) as f64 - then as f64 / base.len().max(1) as f64;
+    let verdict = if delta > 1e-9 { "better" } else if delta < -1e-9 { "worse" } else { "the same" };
+    let mut md = format!("{} right, was {}: **{verdict}**\n", right(now, darts.len()), right(then, base.len()));
+    let broke: Vec<&Dart> = darts.iter().filter(|d| !d.right && base.get(&d.name) == Some(&None)).collect();
+    let fixed: Vec<(&Dart, &str)> = darts.iter().filter(|d| d.right).filter_map(|d| Some((d, base.get(&d.name)?.as_deref()?))).collect();
+    let new = darts.iter().filter(|d| !base.contains_key(&d.name)).count();
+    if !broke.is_empty() {
+        writeln!(md, "\nFailing now, right before ({}):\n", broke.len()).unwrap();
+        for d in broke {
+            writeln!(md, "- `{}`: {}", d.name, d.message()).unwrap();
+        }
+    }
+    if !fixed.is_empty() {
+        writeln!(md, "\nRight now, failing before ({}):\n", fixed.len()).unwrap();
+        for (d, was) in fixed {
+            writeln!(md, "- `{}`, was: {was}", d.name).unwrap();
+        }
+    }
+    if new > 0 {
+        writeln!(md, "\n{new} darts weren't in the earlier run.").unwrap();
+    }
+    md
 }
 
 fn homographies(rec: &Record) -> Vec<[f64; 9]> {
@@ -173,10 +221,10 @@ fn calibrate_anew(dir: &Path, recorded: &Calibration) -> Result<Calibration, Str
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: bench DATASET OUT [--calibrate] [--min-right PCT] [--go-junit FILE] [--repeat N] [--cv-threads N]";
+    let usage = "usage: bench DATASET OUT [--calibrate] [--min-right PCT] [--against JUNIT] [--repeat N] [--cv-threads N]";
     let dataset = PathBuf::from(args.get(1).expect(usage));
     let out = PathBuf::from(args.get(2).expect(usage));
-    let go_junit = args.iter().position(|a| a == "--go-junit").map(|i| PathBuf::from(&args[i + 1]));
+    let base = args.iter().position(|a| a == "--against").map(|i| read_junit(Path::new(&args[i + 1])));
     let repeat: usize = args.iter().position(|a| a == "--repeat").map_or(1, |i| args[i + 1].parse().expect(usage));
     let cv_threads: i32 = args.iter().position(|a| a == "--cv-threads").map_or(1, |i| args[i + 1].parse().expect(usage));
     let anew = args.iter().any(|a| a == "--calibrate");
@@ -298,12 +346,7 @@ fn main() {
     writeln!(xml, "<testsuite name=\"vision bench rust\" tests=\"{}\" failures=\"{failures}\">", darts.len()).unwrap();
     let mut tsv = String::from("test\tresult\tms\tdetail\n");
     for d in &darts {
-        let label_seg = d.name.split(' ').nth(1).unwrap_or("");
-        let msg = match (&d.detected, d.err_mm) {
-            (None, _) => format!("no dart found, label {label_seg}"),
-            (Some(s), Some(e)) => format!("detected {s}, label {label_seg}, {e:.1} mm off"),
-            (Some(s), None) => format!("detected {s}, label {label_seg}"),
-        };
+        let msg = d.message();
         let open = format!("  <testcase classname=\"vision.{}\" name=\"{}\" time=\"{:.4}\">", d.kind, xml_escape(&d.name), d.ms / 1e3);
         if d.right {
             writeln!(xml, "{open}</testcase>").unwrap();
@@ -323,26 +366,10 @@ fn main() {
         println!("time per dart  median {:.1} ms  p90 {:.1} ms  max {:.1} ms  (3 cameras, one thread each)", quantile(&ms, 0.5), quantile(&ms, 0.9), max);
     }
 
-    if let Some(go) = go_junit {
-        let go = read_junit(&go);
-        let rust: BTreeMap<String, bool> = darts.iter().map(|d| (d.name.clone(), d.right)).collect();
-        let only = |a: &BTreeMap<String, bool>, b: &BTreeMap<String, bool>| -> Vec<String> {
-            a.iter().filter(|(k, ok)| **ok && b.get(*k) == Some(&false)).map(|(k, _)| k.clone()).collect()
-        };
-        let (rust_only, go_only) = (only(&rust, &go), only(&go, &rust));
-        let both = rust.iter().filter(|(k, ok)| **ok && go.get(*k) == Some(&true)).count();
-        let neither = rust.iter().filter(|(k, ok)| !**ok && go.get(*k) == Some(&false)).count();
-        println!("vs go: both right {both}, both wrong {neither}, rust only {}, go only {}", rust_only.len(), go_only.len());
-        for n in &rust_only {
-            println!("  rust right, go wrong: {n}");
-        }
-        for n in &go_only {
-            println!("  go right, rust wrong: {n}");
-        }
-        let missing: Vec<&String> = rust.keys().filter(|k| !go.contains_key(*k)).collect();
-        if !missing.is_empty() {
-            println!("  not in the go run: {missing:?}");
-        }
+    if let Some(base) = base {
+        let md = against(&base, &darts);
+        std::fs::write(out.join("against.md"), &md).unwrap();
+        println!("\nagainst the earlier run:\n{md}");
     }
     println!("junit: {}", out.join("junit.xml").display());
     if let Some(min) = min_right {

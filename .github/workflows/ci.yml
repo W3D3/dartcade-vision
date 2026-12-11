@@ -52,8 +52,8 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          scripts/with-static-opencv.sh cargo test --release --no-default-features
-          scripts/with-static-opencv.sh cargo build --release --no-default-features --bin dartcade-vision
+          scripts/with-static-opencv.sh cargo test --release
+          scripts/with-static-opencv.sh cargo build --release --bin dartcade-vision
           ext=""; [[ $RUNNER_OS == Windows ]] && ext=.exe
           out=target/release; [[ -n $ARCH ]] && out=target/x86_64-apple-darwin/release
           mkdir -p dist && cp "$out/dartcade-vision$ext" "dist/dartcade-vision-${{ matrix.name }}$ext"
@@ -72,36 +72,82 @@ jobs:
         with:
           files: dist/*
 
-  # The detector and the calibration scored on the labelled vision dataset. The dataset is private
-  # camera footage that never leaves the machine it lives on, so this runs on a self-hosted runner
-  # there (labels self-hosted and vision-dataset, with Nix), given the dataset's path in the
-  # repository variable VISION_DATASET. Skipped until that variable is set.
+  # The detector and the calibration scored on the labelled vision dataset, a release asset. On a
+  # pull request the scores are compared with the base's (from its own run of this job), and one
+  # comment, kept up to date, says whether it got better and lists the darts that broke or got fixed.
   bench:
-    if: vars.VISION_DATASET != ''
-    runs-on: [self-hosted, vision-dataset]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
     defaults:
       run:
-        shell: bash # with pipefail, so tee keeps the bench's failure
+        shell: bash
     env:
-      VISION_DATASET: ${{ vars.VISION_DATASET }}
-      MIN_RIGHT: ${{ vars.BENCH_MIN_RIGHT || '84' }}
+      DATASET: dataset-1
+      MIN_RIGHT: 84
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: bench with the recorded calibration
-        run: nix develop --command cargo run --release --bin bench -- "$VISION_DATASET" bench/recorded --min-right "$MIN_RIGHT" | tee bench-recorded.txt
-      - name: bench with the calibration made anew
-        if: ${{ !cancelled() }}
-        run: nix develop --command cargo run --release --bin bench -- "$VISION_DATASET" bench/calibrated --calibrate --min-right "$MIN_RIGHT" | tee bench-calibrated.txt
-      - name: summary
+      - uses: actions/cache@v4
+        with:
+          path: target/opencv-static-*
+          key: opencv-linux-amd64-${{ hashFiles('scripts/with-static-opencv.sh') }}
+      - uses: actions/cache@v4
+        id: dataset
+        with:
+          path: vision-dataset
+          key: ${{ env.DATASET }}
+      - name: dataset
+        if: steps.dataset.outputs.cache-hit != 'true'
+        run: gh release download "$DATASET" -R "$GITHUB_REPOSITORY" -p vision-dataset.tar -O - | tar -x
+      - name: libclang
+        run: |
+          sudo apt-get update && sudo apt-get install -y libclang-dev
+          echo "LIBCLANG_PATH=$(dirname "$(find /usr/lib -name 'libclang*.so*' | head -1)")" >> "$GITHUB_ENV"
+      - name: build
+        run: scripts/with-static-opencv.sh cargo build --release --bin bench
+      - name: the base's scores
+        if: github.event_name == 'pull_request'
+        run: |
+          id=$(gh run list -R "$GITHUB_REPOSITORY" -w ci.yml -c "${{ github.event.pull_request.base.sha }}" --json databaseId -q '.[0].databaseId')
+          [[ -n $id ]] && gh run download "$id" -R "$GITHUB_REPOSITORY" -n bench -D base || echo "no scores for the base"
+      - name: bench
+        run: |
+          mkdir -p bench
+          for run in recorded calibrated; do
+            flags=(); [[ $run == calibrated ]] && flags+=(--calibrate)
+            [[ -f base/$run/junit.xml ]] && flags+=(--against "base/$run/junit.xml")
+            target/release/bench vision-dataset "bench/$run" "${flags[@]}" --min-right "$MIN_RIGHT" | tee "bench/$run.txt" || failed=1
+          done
+          exit "${failed:-0}"
+      - name: report
         if: ${{ !cancelled() }}
         run: |
-          for run in recorded calibrated; do
-            [[ -f bench-$run.txt ]] || continue
-            printf '### %s calibration\n\n```\n' "$run"; grep -v '^junit:' "bench-$run.txt"; printf '```\n\n'
-          done >> "$GITHUB_STEP_SUMMARY"
-      # Labels and results only, nothing from the images
+          {
+            echo "<!-- bench -->"
+            echo "## Benchmark"
+            for run in recorded calibrated; do
+              [[ $run == recorded ]] && echo -e "\n### With the recorded calibration\n" || echo -e "\n### With a calibration made anew\n"
+              if [[ -f bench/$run/against.md ]]; then cat "bench/$run/against.md"
+              else grep -h '^all' "bench/$run.txt" || echo "No scores."; echo -e "\nNo scores for the base to compare with."; fi
+            done
+            echo -e "\n<details><summary>Full output</summary>\n\n\`\`\`"
+            cat bench/*.txt | grep -v '^junit:'
+            echo -e "\`\`\`\n</details>"
+          } > bench/report.md
+          cat bench/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: comment
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          pr=${{ github.event.pull_request.number }}
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate -q '.[] | select(.body | startswith("<!-- bench -->")) | .id' | head -1)
+          if [[ -n $id ]]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@bench/report.md > /dev/null
+          else gh pr comment "$pr" -R "$GITHUB_REPOSITORY" -F bench/report.md; fi
+      # Each run's results, which a later pull request compares against
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: bench
-          path: bench/*/junit.xml
+          path: bench/

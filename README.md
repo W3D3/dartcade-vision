@@ -80,8 +80,8 @@ and `cargo test --release` work against the system OpenCV.
 
 `scripts/with-static-opencv.sh <cargo command>` builds the OpenCV modules the detector uses as
 static libraries, then runs the cargo command against them, so the result needs no OpenCV
-installed. Pass `--no-default-features`, because the benchmark's image loading isn't part of that
-build. It runs natively on Linux, macOS and Windows.
+installed. It runs natively on Linux, macOS and Windows. On a Mac, `ARCH=amd64` or `ARCH=arm64`
+builds for that architecture.
 
 ## Continuous integration
 
@@ -93,12 +93,18 @@ release as `dartcade-vision-<os>-<arch>`.
 ## Benchmark
 
 ```
-cargo run --release --bin bench -- DATASET OUT [--calibrate] [--min-right PCT]
+cargo run --release --bin bench -- DATASET OUT [--calibrate] [--min-right PCT] [--against JUNIT]
 ```
 
 This scores the detector on a labelled dataset recorded by the bridge's vision station. Each
 record is a directory holding `record.json` (the calibration it was recorded with, its place in
-the visit, and a label) and every camera's frames before and after the change.
+the visit, and a label) and every camera's 8-bit gray PNG frames before and after the change. The
+dataset is published as a release asset:
+
+```
+gh release download dataset-1 -R W3D3/dartcade-vision -p vision-dataset.tar -O - | tar -x
+cargo run --release --bin bench -- vision-dataset bench-out
+```
 
 - A label is a dart placed by its tip or by its segment, a miss, no dart, or a bounce-out. No dart
   and a bounce-out count as right when no dart is reported. Any miss matches any other miss, since
@@ -107,18 +113,17 @@ the visit, and a label) and every camera's frames before and after the change.
   that calibration's first empty board and a click where it puts the 20, then measures the rings.
   It prints how far the new calibration lands from the recorded one, then scores the darts with it.
 - `--min-right PCT` exits with an error when fewer than PCT % of the labelled changes are right.
+- `--against JUNIT` compares with an earlier run's report, in `OUT/against.md`: both scores, the
+  darts that fail now but were right then, and the ones fixed.
 
 It prints the tallies and writes a JUnit report (`OUT/junit.xml`, one test per dart) and each
 camera's reads (`OUT/darts.tsv`).
 
-The dataset is private camera footage, so it stays out of git and off GitHub. CI runs the
-benchmark on a self-hosted runner on the machine that holds the dataset. To set one up:
+CI runs it twice on every push, with the recorded calibration and with one made anew, and fails
+below 84 %. The tallies go in the run's summary. On a pull request it compares both runs with the
+base's and keeps one comment on the pull request up to date with the result.
 
-1. Add a runner to this repository (Settings, Actions, Runners) on that machine, which needs Nix,
-   and give it the label `vision-dataset`.
-2. Set the repository variable `VISION_DATASET` to the dataset's path on that machine.
-3. Optionally, set the variable `BENCH_MIN_RIGHT` to move the bar from 84 %.
-
-The `bench` job then runs both benchmarks on every push. It reports the tallies in the run's
-summary and keeps the JUnit reports, which hold labels and results but nothing from the images.
-Until `VISION_DATASET` is set, the job is skipped.
+A new version of the dataset goes up as a new release (`dataset-2`, and so on), and `DATASET` in
+`.github/workflows/ci.yml` names the one CI uses. The bench only needs each record's
+`record.json`, `before-*.png` and `after-*.png`: the labelled records, the empty boards their visits
+start from, and the first empty board of each calibration.

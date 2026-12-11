@@ -10,16 +10,8 @@ path = "src/lib.rs"
 
 [dependencies]
 serde_json = "1"
+png = "0.18" # the bench's dataset; the library takes frames already decoded
 opencv = { version = "0.102.0", default-features = false, features = ["imgproc", "calib3d"] }
-
-[features]
-default = ["bench"]
-# image loading, only for the dataset bench (the library takes frames already decoded)
-bench = ["opencv/imgcodecs"]
-
-[[bin]]
-name = "bench"
-required-features = ["bench"]
 
 [profile.release]
 opt-level = 3
