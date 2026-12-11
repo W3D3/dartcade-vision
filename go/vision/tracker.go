@@ -17,16 +17,18 @@ const (
 	DartDetected    = "dart.detected"
 	TakeoutStarted  = "takeout.started"
 	TakeoutFinished = "takeout.finished"
+	MotionChanged   = "motion.changed" // from CameraSource, when Tracker.Motion changes
 )
 
 // Event is something that happened on the board, at the shot that showed it.
 type Event struct {
-	Kind  string
-	At    time.Time
-	Visit string        // the visit's ID, a ULID
-	Index int           // DartDetected: the dart's place in the visit
-	Dart  Dart          // DartDetected
-	Took  time.Duration // TakeoutFinished: how long the takeout took
+	Kind   string
+	At     time.Time
+	Visit  string        // the visit's ID, a ULID
+	Index  int           // DartDetected: the dart's place in the visit
+	Dart   Dart          // DartDetected
+	Took   time.Duration // TakeoutFinished: how long the takeout took
+	Motion Motion        // MotionChanged: what moves now
 }
 
 // Tracker turns shots into the board's events: a dart that landed and settled, or bounced out, is
@@ -309,6 +311,32 @@ func (t *Tracker) Phase() (kind, text string) {
 	default:
 		return "visit", fmt.Sprintf("visit: %d darts", t.darts)
 	}
+}
+
+// Motion is what moves on the board as the tracker's frame differencing sees it.
+type Motion string
+
+const (
+	MotionTakeout Motion = "takeout" // a takeout is under way
+	MotionHand    Motion = "hand"    // a takeout's worth of the board differs from the last settled board, not yet for TakeoutFor
+	MotionWaiting Motion = "waiting" // no still, empty board yet
+	MotionDart    Motion = "dart"    // something smaller moved, and the board hasn't settled since
+	MotionStable  Motion = "stable"  // nothing moved since the board last settled
+)
+
+// Motion is what moves now, the first that holds in the order of the constants.
+func (t *Tracker) Motion() Motion {
+	switch {
+	case t.inTakeout:
+		return MotionTakeout
+	case !t.bigSince.IsZero():
+		return MotionHand
+	case t.empty == nil:
+		return MotionWaiting
+	case !t.settled:
+		return MotionDart
+	}
+	return MotionStable
 }
 
 func (t *Tracker) event(s Shot, kind string) Event {

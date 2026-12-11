@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -57,6 +58,9 @@ func TestCameraSourceReplaysAVisit(t *testing.T) {
 	var got []string
 	for batch := range out {
 		for _, e := range batch {
+			if e.Kind == MotionChanged {
+				continue
+			}
 			s := e.Kind
 			if e.Kind == DartDetected {
 				s += fmt.Sprintf(" %d %s", e.Index, e.Dart.Segment.Name)
@@ -68,6 +72,65 @@ func TestCameraSourceReplaysAVisit(t *testing.T) {
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("events %q, want %q", got, want)
 	}
+}
+
+// The source says what moves whenever that changes, from the first shot on: waiting for the empty
+// board, a dart landing, a hand that becomes a takeout, the board still again.
+func TestCameraSourceReportsMotion(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 8))
+	rig := SynthRig(640, 360)
+	det, _ := NewDetector(calibrations(rig), StandardRings, "")
+	t20 := SynthDart{Tip: Point{0.02, 0.6}}
+	det.Locator = func(_, _, _ []*image.Gray) (Point, []Sighting, Outcome) { return t20.Tip, nil, Landed }
+	var shots shotList
+	at := time.Unix(0, 0)
+	add := func(n int, views func() []*image.Gray) {
+		for range n {
+			at = at.Add(time.Second / 15)
+			shots = append(shots, Shot{At: at, View: views()})
+		}
+	}
+	add(4, func() []*image.Gray { return render(rig, nil, rng) })
+	add(4, func() []*image.Gray { return render(rig, []SynthDart{t20}, rng) })
+	add(6, func() []*image.Gray {
+		views := make([]*image.Gray, len(rig))
+		for i, c := range rig {
+			views[i] = c.RenderHand([]SynthDart{t20}, rng)
+		}
+		return views
+	})
+	add(4, func() []*image.Gray { return render(rig, nil, rng) })
+
+	out := make(chan []Event, 64)
+	if err := (CameraSource{Shots: &shots, Tracker: NewTracker(det)}).Run(context.Background(), out); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for batch := range out {
+		for i, e := range batch {
+			if e.Kind == MotionChanged {
+				if i != len(batch)-1 {
+					t.Errorf("motion %s is not its batch's last event", e.Motion)
+				}
+				got = append(got, string(e.Motion))
+			}
+		}
+	}
+	want := []string{"waiting", "stable", "dart", "stable", "hand", "takeout", "stable"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("motion %q, want %q", got, want)
+	}
+}
+
+type shotList []Shot
+
+func (l *shotList) Next() (Shot, error) {
+	if len(*l) == 0 {
+		return Shot{}, io.EOF
+	}
+	s := (*l)[0]
+	*l = (*l)[1:]
+	return s, nil
 }
 
 func TestOpenReplayRefusesAMissingCamera(t *testing.T) {
