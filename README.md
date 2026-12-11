@@ -47,8 +47,9 @@ image pixels, with pixel centres at +0.5. The board's rings are radii in the sam
 
 ## Using it from the bridge
 
-`go/detect` is the bridge's Go client. It has no cgo, so the bridge keeps building with
-`CGO_ENABLED=0`. Its [README](go/detect/README.md) says how to wire it in.
+The Go code is one module, `github.com/W3D3/dartcade-vision/go`, with no cgo, so the bridge keeps
+building with `CGO_ENABLED=0`. `go/detect` is the client for `dartcade-vision`. Its
+[README](go/detect/README.md) says how to wire it in.
 
 - `detect.Start` runs `dartcade-vision` with the board's calibration. `Detector.Locate` then scores
   each dart from three boards per camera: the empty board at the visit's start, the board before
@@ -61,6 +62,53 @@ image pixels, with pixel centres at +0.5. The board's rings are radii in the sam
 The protocol is versioned and documented at the top of
 [`src/bin/dartcade-vision.rs`](src/bin/dartcade-vision.rs).
 
+## The station
+
+`dartcade-vision-station` is how the datasets are recorded, labelled and calibrated for. It runs on
+the machine the board's cameras are plugged into, a Raspberry Pi for example, and serves a page to
+open from a laptop or a tablet:
+
+- **Cameras.** Every camera through ffmpeg, its exposure and white balance locked once they settle
+  (on Linux), and how far behind its frames arrive.
+- **Calibration.** Each camera from a click on the 20, or from five clicks by hand, and Fit board to
+  measure the rings. `dartcade-vision calibrate` does the work.
+- **Tracking.** The tracker (`go/vision`) watches for motion, waits for the board to settle, and
+  asks `dartcade-vision` where each new dart landed. It tells a takeout from a dart, and the page
+  shows the visit as it is scored.
+- **A dataset.** With `--record DIR`, every change the tracker sees is kept: each camera's frames
+  before and after, the clip of the impact, the calibration, and what was detected. A person labels
+  each one on the page, live or later with `dartcade-vision-station label DIR`. The benchmark reads
+  these datasets.
+
+It needs the cameras to itself: nothing else may hold them while it runs.
+
+### Running it on the Pi
+
+Build the pages and the station for the Pi, and fetch the Pi's `dartcade-vision` from a release:
+
+```sh
+(cd ui && npm ci && npm run build)
+(cd go && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o ../dist/dartcade-vision-station ./cmd/dartcade-vision-station)
+gh release download -R W3D3/dartcade-vision -p dartcade-vision-linux-arm64 -O dist/dartcade-vision
+chmod +x dist/dartcade-vision
+scp dist/dartcade-vision-station dist/dartcade-vision pi:
+```
+
+On the Pi, with ffmpeg installed and nothing else using the cameras:
+
+```sh
+./dartcade-vision-station --list                      # the cameras
+./dartcade-vision-station --listen :8077 --record ~/vision-dataset
+```
+
+Open `http://<pi>:8077`. The station finds `dartcade-vision` next to itself (`--detector` gives
+another). The calibration is kept where the bridge keeps its config: `$DARTCADE_CONFIG_DIR/vision.json`,
+else `~/.config/dartcade/vision.json` (`--calibration` gives another). If the Pi falls behind, try
+`--fps 15`.
+
+To work on the page without a board, `--synthetic` serves three made-up cameras: see
+[ui/README.md](ui/README.md).
+
 ## Code
 
 | Path | What it holds |
@@ -71,12 +119,20 @@ The protocol is versioned and documented at the top of
 | `src/scoring.rs` | The segment under a point. |
 | `src/bin/dartcade-vision.rs` | The bridge's child process. |
 | `src/bin/bench.rs` | The benchmark. |
-| `go/detect/` | The bridge's Go client. |
+| `go/detect/` | The Go client for `dartcade-vision`. |
+| `go/vision/` | The cameras (ffmpeg capture and the camera controls), the tracker and its events, the board's segments, the calibration file, and synthetic cameras for tests. |
+| `go/station/` | The station: its page's API, the dataset, and the labeller. |
+| `go/cmd/dartcade-vision-station/` | The station's command. |
+| `ui/` | The station's pages: Svelte 5, Vite, Tailwind and TypeScript. They build into `go/station/ui/`, embedded in the station. |
 
 ## Building
 
-`nix develop` gives a shell with Rust, OpenCV, libclang and Go. In it, `cargo build --release`
-and `cargo test --release` work against the system OpenCV.
+`nix develop` gives a shell with Rust, OpenCV, libclang, Go, Node and ffmpeg. In it,
+`cargo build --release` and `cargo test --release` work against the system OpenCV.
+
+The station's pages build with `npm ci && npm run build` in `ui/`. Then, in `go/`,
+`DARTCADE_VISION_BIN=$PWD/../target/release/dartcade-vision go test ./...` tests the Go module
+against the binary. Without `DARTCADE_VISION_BIN`, the tests that need the binary are skipped.
 
 `scripts/with-static-opencv.sh <cargo command>` builds the OpenCV modules the detector uses as
 static libraries, then runs the cargo command against them, so the result needs no OpenCV
@@ -90,13 +146,21 @@ platforms. It runs the tests, then tests each binary through the Go client on a 
 OpenCV. The calibration is tested on synthetic boards. A `v*` tag attaches the binaries to a
 release as `dartcade-vision-<os>-<arch>`.
 
+A `station` job builds and checks the pages, then runs `go vet` and `go test -race` over the Go
+module with the pages embedded, against the Linux binary. It also builds the station for each
+platform, attached to a `v*` tag's release as `dartcade-vision-station-<os>-<arch>`.
+
+To release, tag the same commit twice: `vX.Y.Z` for the binaries and `go/vX.Y.Z` for the Go module,
+which lives in `go/`. The release also carries `SHA256SUMS` for every binary. The bridge pins
+the version and those sums, and checks each binary against them before it ships it.
+
 ## Benchmark
 
 ```
 cargo run --release --bin bench -- DATASET OUT [--calibrate] [--min-right PCT] [--against JUNIT]
 ```
 
-This scores the detector on a labelled dataset recorded by the bridge's vision station. Each
+This scores the detector on a labelled dataset recorded by the station. Each
 record is a directory holding `record.json` (the calibration it was recorded with, its place in
 the visit, and a label) and every camera's 8-bit gray PNG frames before and after the change. The
 dataset is published as a release asset:
@@ -116,8 +180,11 @@ cargo run --release --bin bench -- vision-dataset bench-out
 - `--against JUNIT` compares with an earlier run's report, in `OUT/against.md`: both scores, the
   darts that fail now but were right then, and the ones fixed.
 
-It prints the tallies and writes a JUnit report (`OUT/junit.xml`, one test per dart) and each
-camera's reads (`OUT/darts.tsv`).
+It prints the tallies and writes a JUnit report (`OUT/junit.xml`, one test per dart), each
+camera's reads (`OUT/darts.tsv`) and the wrong darts (`OUT/report.json`). With the pages built,
+`dartcade-vision-station report OUT DIR` (in `go/`) turns those into `DIR/index.html`, a page of each
+wrong dart's board view and frames, with the label's tip, the detector's and each camera's; open it
+from disk. CI puts the page for the recorded calibration in the `bench` artifact, at `recorded/page`.
 
 CI runs it twice on every push, with the recorded calibration and with one made anew, and fails
 below 84 %. The tallies go in the run's summary. On a pull request it compares both runs with the

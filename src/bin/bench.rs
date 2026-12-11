@@ -3,8 +3,10 @@
 //!   bench DATASET OUT [--calibrate] [--min-right PCT] [--against JUNIT] [--repeat N] [--cv-threads N]
 //!
 //! Prints the tallies, writes OUT/junit.xml (one test per dart, named "<id> <label segment>")
-//! and OUT/darts.tsv. --against JUNIT, an earlier run's report, also writes OUT/against.md: the
-//! two runs' scores, the darts that fail now but didn't then, and the ones fixed.
+//! and OUT/darts.tsv, and OUT/report.json: every wrong dart with what the detector saw, which
+//! `dartcade-vision-station report` turns into a page. --against JUNIT, an earlier run's report,
+//! also writes OUT/against.md: the two runs' scores, the darts that fail now but didn't then, and
+//! the ones fixed.
 //! --calibrate calibrates every camera anew for each calibration the dataset was recorded with:
 //! from its first empty board and a click where that calibration puts the 20, then the rings
 //! measured. It prints how far that lands from the recorded calibration and scores the darts with it.
@@ -21,7 +23,7 @@ use dartcade_vision::scoring::Rings;
 use dartcade_vision::{Board, Outcome};
 use opencv::core::Mat;
 use opencv::prelude::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -235,6 +237,7 @@ fn main() {
     let records = load_records(&dataset);
     let params = Params::default();
     let mut darts: Vec<Dart> = Vec::new();
+    let mut wrong: Vec<Value> = Vec::new();
 
     // The calibration each dart is scored with: the recorded one, or with --calibrate one made
     // anew per recorded calibration
@@ -320,7 +323,7 @@ fn main() {
             let tip = r.board.map_or("-".into(), |b| format!("({:.3},{:.3})", b.x, b.y));
             write!(detail, "\tcam{c} reject={} added={} removed={} line={} tip={tip}", r.reject as u8, r.added_px, r.removed_px, r.line.is_some() as u8).unwrap();
         }
-        darts.push(Dart {
+        let dart = Dart {
             name: format!("{} {}", rec.id, label_seg),
             kind: kind.to_string(),
             right: right(kind, &label_seg, detected.as_deref()),
@@ -329,17 +332,39 @@ fn main() {
             err_mm,
             ms,
             detail,
-        });
+        };
+        let pt = |p: BoardPoint| json!({"X": p.x, "Y": p.y});
+        if !dart.right {
+            let sightings: Vec<Value> = reads
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| !r.reject)
+                .filter_map(|(c, r)| Some(json!({"Cam": c, "Tip": pt(r.board?), "Pixel": {"X": r.tip_px?.0, "Y": r.tip_px?.1}})))
+                .collect();
+            let tip = match &outcome {
+                Outcome::Dart(t) => pt(t.point),
+                _ => Value::Null,
+            };
+            wrong.push(json!({
+                "id": rec.id, "dir": std::fs::canonicalize(&rec.dir).unwrap_or_else(|_| rec.dir.clone()).to_string_lossy(),
+                "label": label_seg, "segment": dart.detected.clone().unwrap_or_default(), "found": found, "verdict": dart.message(),
+                "labelTip": label_tip.map(pt), "tip": tip, "sightings": sightings,
+                "homographies": homs, "rings": board.rings.to_dartcade(),
+            }));
+        }
+        darts.push(dart);
     }
 
+    let mut summary = String::new();
     for kind in KINDS {
         let set: Vec<&Dart> = darts.iter().filter(|d| d.kind == kind).collect();
         if !set.is_empty() {
-            println!("{kind:<12} {}", tally(&set));
+            writeln!(summary, "{kind:<12} {}", tally(&set)).unwrap();
         }
     }
     let right_pct = 100.0 * darts.iter().filter(|d| d.right).count() as f64 / darts.len().max(1) as f64;
-    println!("{:<12} {} labelled changes, {right_pct:.1}% right", "all", darts.len());
+    writeln!(summary, "{:<12} {} labelled changes, {right_pct:.1}% right", "all", darts.len()).unwrap();
+    print!("{summary}");
 
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     let failures = darts.iter().filter(|d| !d.right).count();
@@ -359,6 +384,8 @@ fn main() {
     xml.push_str("</testsuite>\n");
     std::fs::write(out.join("junit.xml"), xml).unwrap();
     std::fs::write(out.join("darts.tsv"), tsv).unwrap();
+    let report = json!({"summary": summary, "total": darts.len(), "wrong": wrong});
+    std::fs::write(out.join("report.json"), report.to_string()).unwrap();
 
     let ms: Vec<f64> = darts.iter().map(|d| d.ms).collect();
     if !ms.is_empty() {

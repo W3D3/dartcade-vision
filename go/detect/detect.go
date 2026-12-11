@@ -1,10 +1,12 @@
-// Package detect runs dartcade-vision as a child process: the bridge keeps its frames and motion
+// Package detect is the Go client for dartcade-vision, used by the station and, later, by dartcade's
+// bridge. It runs dartcade-vision as a child process: the caller keeps its frames and motion
 // tracking (vision.Tracker) and hands over the three boards of each dart. It is plain Go (no cgo),
 // so the bridge keeps building with CGO_ENABLED=0; only dartcade-vision contains OpenCV.
 package detect
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,6 +69,10 @@ type Result struct {
 	Cameras   []Sighting `json:"cameras"`
 	Error     string     `json:"error"`
 }
+
+// ErrRefused is in the error of a request dartcade-vision answered with an error: it read the whole
+// request and is ready for the next one. Any other error from Locate may leave it dead or out of step.
+var ErrRefused = errors.New("refused")
 
 // Detector is a running dartcade-vision. Locate may be called from several goroutines; calls queue.
 type Detector struct {
@@ -150,7 +156,7 @@ func (d *Detector) read() (Result, error) {
 		return Result{}, fmt.Errorf("detect: %w", err)
 	}
 	if r.Error != "" {
-		return r, errors.New("detect: " + r.Error)
+		return r, fmt.Errorf("detect: %w: %s", ErrRefused, r.Error)
 	}
 	return r, nil
 }
@@ -232,6 +238,10 @@ func Calibrate(bin string, cams []CalibrateCamera, rings Rings, fitRings bool) (
 		}
 	}()
 	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
+		return nil, rings, fmt.Errorf("calibrate: %w: %s", err, bytes.TrimSpace(exit.Stderr))
+	}
 	if err != nil {
 		return nil, rings, fmt.Errorf("calibrate: %w", err)
 	}

@@ -22,7 +22,9 @@
             pkgs.llvmPackages.libclang
             pkgs.cmake # scripts/with-static-opencv.sh
             pkgs.ninja
-            pkgs.go # go/detect
+            pkgs.go # go/
+            pkgs.nodejs_22 # ui/
+            pkgs.ffmpeg # the station's cameras
           ];
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
           # the build scripts load libclang at run time (cargo clippy needs it on the path)

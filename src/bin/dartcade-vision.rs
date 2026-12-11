@@ -119,10 +119,6 @@ fn answer(board: &Board, frames: &[Mat]) -> Value {
     }
 }
 
-fn rings_json(r: &Rings) -> Value {
-    json!({"bull50": r.bull50, "bull25": r.bull25, "single": r.treble_inner, "treble": r.treble_outer, "outer": r.double_inner})
-}
-
 fn fit_json(f: Result<Fit, String>) -> Value {
     match f {
         Ok(f) => json!({"homography": f.homography, "points": f.points, "error_px": f.error_px, "error_mm": f.error_mm}),
@@ -166,11 +162,11 @@ fn calibration(line: &str, input: &mut impl std::io::Read) -> Result<Value, Stri
         })
         .collect();
     if req["fit_rings"].as_bool() != Some(true) {
-        return Ok(json!({"cameras": fits.into_iter().map(fit_json).collect::<Vec<_>>(), "rings": rings_json(&rings)}));
+        return Ok(json!({"cameras": fits.into_iter().map(fit_json).collect::<Vec<_>>(), "rings": rings.to_dartcade()}));
     }
     let homs = fits.iter().enumerate().map(|(i, f)| f.as_ref().map(|f| f.homography).map_err(|e| format!("camera {i}: {e}"))).collect::<Result<Vec<_>, _>>()?;
     let (rings, fits) = calibrate::fit_rings(&imgs, &homs, rings)?;
-    Ok(json!({"cameras": fits.into_iter().map(|f| fit_json(Ok(f))).collect::<Vec<_>>(), "rings": rings_json(&rings)}))
+    Ok(json!({"cameras": fits.into_iter().map(|f| fit_json(Ok(f))).collect::<Vec<_>>(), "rings": rings.to_dartcade()}))
 }
 
 fn main() {
