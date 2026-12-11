@@ -1,8 +1,7 @@
 # Vision pages
 
 The pages of `bridge vision`: the station (`station.html`, cameras, calibration, live darts,
-labelling), the labeller (`label.html`, `bridge vision label DIR`) and the bench report
-(`src/report`, `bridge vision bench --report DIR`). Svelte 5, Vite, Tailwind and TypeScript, as in
+labelling) and the labeller (`label.html`, `bridge vision label DIR`). Svelte 5, Vite, Tailwind and TypeScript, as in
 `backend/frontend`, with its colours and fonts.
 
 The pages are built into `bridge/internal/vision/ui/` and embedded in the bridge with
