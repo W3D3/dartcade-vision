@@ -11,12 +11,23 @@ import (
 	"testing"
 )
 
-// Needs the binary: DARTCADE_VISION_BIN=$PWD/../target/release/dartcade-vision go test ./detect in go/ (inside nix develop).
-func start(t *testing.T) *Detector {
+// binary is the dartcade-vision binary at DARTCADE_VISION_BIN: in go/,
+// DARTCADE_VISION_BIN=$PWD/../target/release/dartcade-vision go test ./detect. Without it the test is
+// skipped, except in CI, which builds the binary first.
+func binary(t *testing.T) string {
+	t.Helper()
 	bin := os.Getenv("DARTCADE_VISION_BIN")
 	if bin == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("DARTCADE_VISION_BIN not set")
+		}
 		t.Skip("DARTCADE_VISION_BIN not set")
 	}
+	return bin
+}
+
+func start(t *testing.T) *Detector {
+	bin := binary(t)
 	// A board seen square-on, 400 px across, in a 640×480 frame (y flips: board y is up).
 	h := [9]float64{200, 0, 320, 0, -200, 240, 0, 0, 1}
 	cams := []Camera{{h, 640, 480}, {h, 640, 480}}
@@ -71,10 +82,7 @@ func TestWrongFrameSizeIsRefusedBeforeSending(t *testing.T) {
 }
 
 func TestBadCalibrationIsAnError(t *testing.T) {
-	bin := os.Getenv("DARTCADE_VISION_BIN")
-	if bin == "" {
-		t.Skip("DARTCADE_VISION_BIN not set")
-	}
+	bin := binary(t)
 	if _, err := Start(bin, []Camera{{[9]float64{}, 640, 480}}, Rings{}); err == nil || !strings.Contains(err.Error(), "singular") {
 		t.Fatalf("err = %v", err)
 	}
@@ -135,10 +143,7 @@ func views() ([][9]float64, []*image.Gray) {
 }
 
 func TestCalibrateFindsTheBoardFromAClickOnThe20(t *testing.T) {
-	bin := os.Getenv("DARTCADE_VISION_BIN")
-	if bin == "" {
-		t.Skip("DARTCADE_VISION_BIN not set")
-	}
+	bin := binary(t)
 	homs, imgs := views()
 	regulation := Rings{0.037, 0.094, 0.582, 0.629, 0.953}
 	var cams []CalibrateCamera
