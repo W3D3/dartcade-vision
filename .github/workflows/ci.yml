@@ -2,7 +2,7 @@ name: ci
 
 # dartcade-vision with OpenCV linked in statically, for every platform the bridge ships for. Each
 # binary is tested through the Go client on a runner without OpenCV installed. A v* tag attaches
-# them to a release.
+# them, with the station's, to a release.
 on:
   push:
     branches: [main]
@@ -72,10 +72,6 @@ jobs:
         with:
           name: dartcade-vision-${{ matrix.name }}
           path: dist/*
-      - if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
 
   # The station's pages built and checked, then the Go module vetted and tested against the Linux
   # binary built above, with the pages embedded.
@@ -117,10 +113,29 @@ jobs:
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
               -o "../station-dist/dartcade-vision-station-$os-$arch$ext" ./cmd/dartcade-vision-station
           done
-      - if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: station-dist/*
+          name: dartcade-vision-station
+          path: station-dist/*
+
+  # A v* tag's release: every binary, and SHA256SUMS for whoever ships them (the bridge pins it).
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, station]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dartcade-vision-*
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum dartcade-vision-* > SHA256SUMS && cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" ./*
 
   # The detector and the calibration scored on the labelled vision dataset, a release asset. On a
   # pull request the scores are compared with the base's (from its own run of this job), and one

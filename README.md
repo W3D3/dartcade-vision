@@ -151,7 +151,8 @@ module with the pages embedded, against the Linux binary. It also builds the sta
 platform, attached to a `v*` tag's release as `dartcade-vision-station-<os>-<arch>`.
 
 To release, tag the same commit twice: `vX.Y.Z` for the binaries and `go/vX.Y.Z` for the Go module,
-which lives in `go/`. The bridge pins both.
+which lives in `go/`. The release also carries `SHA256SUMS` for every binary. The bridge pins
+the version and those sums, and checks each binary against them before it ships it.
 
 ## Benchmark
 
