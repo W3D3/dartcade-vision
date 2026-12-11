@@ -43,4 +43,3 @@ func mul(a, b Homography) Homography {
 	}
 	return m
 }
-
