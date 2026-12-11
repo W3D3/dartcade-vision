@@ -58,7 +58,7 @@ func runStation(args []string) {
 	calPath := fs.String("calibration", defaultCalibration(), "The cameras' calibration file")
 	record := fs.String("record", "", "Dataset directory to record every dart's before and after frames and its label in (default: keep them in memory)")
 	noLock := fs.Bool("no-lock", false, "Leave exposure and white balance on automatic")
-	threshold := fs.Int("threshold", 25, "Gray levels a pixel must change by to count as changed")
+	threshold := fs.Int("threshold", 25, "Gray levels a pixel must change by to count as changed, for motion, the empty board and when each camera saw a dart (dartcade-vision finds the dart itself)")
 	motion := fs.Float64("motion", 0.2, "Percent of the board's pixels that must change between two shots for something to have moved")
 	detector := fs.String("detector", "", "Path of the dartcade-vision binary (default: next to this one, else on the PATH)")
 	synthetic := fs.Bool("synthetic", false, "Three made-up cameras instead of the real ones, a dart landing every few seconds; their calibration is temporary unless --calibration is given")
@@ -73,7 +73,11 @@ func runStation(args []string) {
 		fatal("bad --size", "size", *size)
 	}
 	s.FPS = *fps
-	tuning := station.Tuning{Threshold: uint8(*threshold), MotionShare: *motion / 100}
+	bin, err := findDetector(*detector)
+	if err != nil && !*list {
+		fatal(err.Error())
+	}
+	tuning := station.Tuning{Threshold: uint8(*threshold), MotionShare: *motion / 100, Detector: bin}
 	var devs []vision.Device
 	var cams []*vision.Camera
 	if *synthetic {
@@ -93,7 +97,6 @@ func runStation(args []string) {
 		}
 		cams, *noLock = synthCameras(ctx, s), true
 	} else {
-		var err error
 		if devs, err = vision.ListDevices(ctx); err != nil {
 			fatal("listing the cameras", "err", err)
 		}
@@ -114,11 +117,6 @@ func runStation(args []string) {
 			slog.Info("camera open", "cam", i, "input", d.Input)
 		}
 	}
-	bin, err := findDetector(*detector)
-	if err != nil {
-		fatal(err.Error())
-	}
-	tuning.Detector = bin
 	data, err := station.OpenDataset(*record)
 	if err != nil {
 		fatal("opening the dataset", "err", err)
@@ -158,11 +156,14 @@ func runStation(args []string) {
 // the one on the PATH.
 func findDetector(path string) (string, error) {
 	if path != "" {
-		return path, nil
+		found, err := exec.LookPath(path)
+		if err != nil {
+			return "", fmt.Errorf("--detector: %w", err)
+		}
+		return found, nil
 	}
 	if self, err := os.Executable(); err == nil {
-		next := filepath.Join(filepath.Dir(self), "dartcade-vision")
-		if _, err := os.Stat(next); err == nil {
+		if next, err := exec.LookPath(filepath.Join(filepath.Dir(self), "dartcade-vision")); err == nil {
 			return next, nil
 		}
 	}
