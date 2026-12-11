@@ -83,7 +83,7 @@ pub struct Camera {
 /// How far out from the centre a camera looks for darts, in board units (1 = the outer double
 /// wire): past the board, so a dart in the surround is a miss rather than nothing, and a dart's
 /// flight beyond the board still shapes its line. 1.6 to 2.0 bench the same on the vision dataset.
-const WATCH_RADIUS: f64 = 1.7;
+const WATCH_RADIUS: f64 = 1.0;
 
 fn ring_points(r: f64, n: usize) -> impl Iterator<Item = BoardPoint> {
     (0..n).map(move |k| {
