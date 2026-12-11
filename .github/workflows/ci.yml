@@ -134,7 +134,7 @@ jobs:
               else grep -h '^all' "bench/$run.txt" || echo "No scores."; echo -e "\nNo scores for the base to compare with."; fi
             done
             echo -e "\n<details><summary>Full output</summary>\n\n\`\`\`"
-            cat bench/*.txt | grep -v '^junit:'
+            cat bench/recorded.txt bench/calibrated.txt | grep -v -E '^(junit|against the earlier run):'
             echo -e "\`\`\`\n</details>"
           } > bench/report.md
           cat bench/report.md >> "$GITHUB_STEP_SUMMARY"

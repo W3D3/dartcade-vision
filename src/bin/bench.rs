@@ -369,7 +369,7 @@ fn main() {
     if let Some(base) = base {
         let md = against(&base, &darts);
         std::fs::write(out.join("against.md"), &md).unwrap();
-        println!("\nagainst the earlier run:\n{md}");
+        println!("against the earlier run: {} (details in {})", md.lines().next().unwrap_or(""), out.join("against.md").display());
     }
     println!("junit: {}", out.join("junit.xml").display());
     if let Some(min) = min_right {
