@@ -6,6 +6,8 @@
 #
 #   scripts/with-static-opencv.sh cargo build --release
 #
+# What cargo builds lands in target/release, or with ARCH on a Mac in target/<triple>/release.
+#
 # Needs cmake, a C++ compiler, cargo and libclang (LIBCLANG_PATH) for the opencv crate's bindings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,6 +24,15 @@ case "$(uname -m)" in
   aarch64 | arm64) arch=arm64 ;;
   *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
 esac
+# On a Mac, ARCH=amd64 or arm64 builds for that architecture whatever the machine's (CI builds the
+# Intel binary on an Apple Silicon runner, and its tests run under Rosetta).
+cmake_arch=()
+if [[ $os == darwin && -n ${ARCH:-} && $ARCH != "$arch" ]]; then
+  arch=$ARCH
+  apple=$([[ $arch == amd64 ]] && echo x86_64 || echo arm64)
+  cmake_arch=(-DCMAKE_OSX_ARCHITECTURES="$apple")
+  export CARGO_BUILD_TARGET=$([[ $arch == amd64 ]] && echo x86_64 || echo aarch64)-apple-darwin
+fi
 winpath() { if [[ $os == windows ]]; then cygpath -m "$1"; else echo "$1"; fi; }
 
 src=target/opencv-$version
@@ -35,7 +46,7 @@ if [[ ! -d $prefix ]]; then
   # OpenMP (one OpenCV thread per camera, see Board::detect) and no optional accelerators that
   # would add libraries of their own.
   cmake -S "$src" -B "target/opencv-build-$os-$arch" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$(winpath "$prefix")" \
+    -DCMAKE_INSTALL_PREFIX="$(winpath "$prefix")" "${cmake_arch[@]}" \
     -DBUILD_LIST=core,imgproc,calib3d -DBUILD_SHARED_LIBS=OFF -DBUILD_WITH_STATIC_CRT=ON -DBUILD_ZLIB=ON \
     -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF \
     -DBUILD_JAVA=OFF -DBUILD_opencv_python3=OFF \
