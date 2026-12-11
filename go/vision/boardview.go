@@ -71,3 +71,20 @@ func sample(img *image.Gray, q Point) (float64, bool) {
 }
 
 func clamp8(v float64) uint8 { return uint8(math.Max(0, math.Min(255, v))) }
+
+// Straighten is one camera's frame warped top-down onto the board through its calibration h, laid
+// out as BoardView's: size pixels wide, r = 1 at size/3, the bull in the middle, the 20 at the top.
+// What the camera doesn't see is black.
+func Straighten(frame *image.Gray, h Homography, size int) *image.Gray {
+	out := image.NewGray(image.Rect(0, 0, size, size))
+	inv, _ := topDown(size).Inverse() // always invertible
+	toFrame := mul(h, inv)
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			if v, ok := sample(frame, toFrame.Apply(Point{float64(x) + 0.5, float64(y) + 0.5})); ok {
+				out.Pix[y*out.Stride+x] = clamp8(math.Round(v))
+			}
+		}
+	}
+	return out
+}

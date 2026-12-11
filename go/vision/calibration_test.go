@@ -1,6 +1,8 @@
 package vision
 
 import (
+	"image"
+	"math/rand/v2"
 	"path/filepath"
 	"testing"
 )
@@ -37,5 +39,22 @@ func TestCalibrationFitsByFrameSizeOnly(t *testing.T) {
 	}
 	if cal = cal.With(CameraCalibration{Device: "a"}, big.Size); len(cal.Cameras) != 1 {
 		t.Errorf("kept %d calibrations from another frame size", len(cal.Cameras))
+	}
+}
+
+// A straightened frame shows the board as the board units have it: the bull in the middle, the 20
+// straight up, r = 1 a third of the width out.
+func TestStraightenPutsTheBoardUpright(t *testing.T) {
+	rng := rand.New(rand.NewPCG(9, 10))
+	cam := SynthRig(1280, 720)[0]
+	plain := Straighten(cam.Render(nil, 1, 0, rng), cam.Board, 600)
+	dart := Straighten(cam.Render([]SynthDart{{Tip: Point{0, 0.6}}}, 1, 0, rng), cam.Board, 600)
+	if plain.Rect.Dx() != 600 || plain.Rect.Dy() != 600 {
+		t.Fatalf("size %v", plain.Rect)
+	}
+	// The tip at (0, 0.6) lands 0.6 × 200 px above the centre
+	tip := image.Point{300, 300 - 120}
+	if d := int(plain.GrayAt(tip.X, tip.Y).Y) - int(dart.GrayAt(tip.X, tip.Y).Y); d > -20 && d < 20 {
+		t.Errorf("no dart at %v: %d before, %d after", tip, plain.GrayAt(tip.X, tip.Y).Y, dart.GrayAt(tip.X, tip.Y).Y)
 	}
 }
