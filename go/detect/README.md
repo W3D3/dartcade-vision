@@ -1,7 +1,8 @@
 # detect
 
-The bridge's Go client for `dartcade-vision`. It is plain Go with no cgo, so the bridge still
-builds with `CGO_ENABLED=0`. Only `dartcade-vision` contains OpenCV, linked in statically.
+The Go client for `dartcade-vision`, used by the station and, later, by dartcade's bridge. It is
+plain Go with no cgo, so the bridge still builds with `CGO_ENABLED=0`. Only `dartcade-vision`
+contains OpenCV, linked in statically.
 
 `go/vision` already runs it: `vision.Detector.Locate` locates each dart with it, and the station
 calibrates with `detect.Calibrate`. To use it directly:

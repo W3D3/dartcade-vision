@@ -1,4 +1,5 @@
-// Package detect runs dartcade-vision as a child process: the bridge keeps its frames and motion
+// Package detect is the Go client for dartcade-vision, used by the station and, later, by dartcade's
+// bridge. It runs dartcade-vision as a child process: the caller keeps its frames and motion
 // tracking (vision.Tracker) and hands over the three boards of each dart. It is plain Go (no cgo),
 // so the bridge keeps building with CGO_ENABLED=0; only dartcade-vision contains OpenCV.
 package detect
