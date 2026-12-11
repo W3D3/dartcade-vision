@@ -103,6 +103,19 @@ jobs:
           chmod +x "$DARTCADE_VISION_BIN"
           go vet ./...
           go test -race -count=1 ./...
+      - name: station binaries
+        working-directory: go
+        run: |
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os=${t%/*} arch=${t#*/} ext=""
+            [[ $os == windows ]] && ext=.exe
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+              -o "../station-dist/dartcade-vision-station-$os-$arch$ext" ./cmd/dartcade-vision-station
+          done
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: station-dist/*
 
   # The detector and the calibration scored on the labelled vision dataset, a release asset. On a
   # pull request the scores are compared with the base's (from its own run of this job), and one
