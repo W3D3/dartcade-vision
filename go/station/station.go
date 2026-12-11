@@ -32,17 +32,17 @@ type Station struct {
 	tuning  Tuning
 	Out     chan<- []vision.Event // optional: where the events go
 
-	mu       sync.Mutex
-	cal      vision.Calibration
-	tracker  *vision.Tracker
-	homs     []vision.Homography // the tracker's calibrations
-	closeExt func()              // the external detector's process, if any
-	log      []string
-	visit    []VisitDart            // the darts scored in the current (or, until the next first dart, the last) visit
-	lastErr  atomic.Pointer[string] // written from the dataset's background writes too, so no mu
-	stepMs   float64                // how long a shot takes to process, smoothed
-	gapMs    float64                // the time between shots, smoothed: above 1000/fps the tracker falls behind
-	lastAt   time.Time
+	mu      sync.Mutex
+	cal     vision.Calibration
+	tracker *vision.Tracker
+	homs    []vision.Homography // the tracker's calibrations
+	det     *vision.Detector
+	log     []string
+	visit   []VisitDart            // the darts scored in the current (or, until the next first dart, the last) visit
+	lastErr atomic.Pointer[string] // written from the dataset's background writes too, so no mu
+	stepMs  float64                // how long a shot takes to process, smoothed
+	gapMs   float64                // the time between shots, smoothed: above 1000/fps the tracker falls behind
+	lastAt  time.Time
 }
 
 // VisitDart is a dart of the visit as the scoreboard shows it.
@@ -101,19 +101,14 @@ func scoreOf(name string) int {
 type Tuning struct {
 	Threshold   uint8   // Detector.Threshold
 	MotionShare float64 // Tracker.MotionShare
-	Detector    string  // a dartcade-vision binary to locate darts with (empty: the Go detector)
-}
-
-// detectorName is which detector locates the darts, for the page.
-func (s *Station) detectorName() string {
-	if s.tuning.Detector != "" {
-		return "rust"
-	}
-	return "go"
+	Detector    string  // the dartcade-vision binary, which locates the darts (required)
 }
 
 // NewStation loads the calibration at calPath and records into data.
 func NewStation(cams []*vision.Camera, calPath string, data *Dataset, tuning Tuning) (*Station, error) {
+	if tuning.Detector == "" {
+		return nil, errors.New("station: no dartcade-vision binary")
+	}
 	cal, err := vision.LoadCalibration(calPath)
 	if err != nil {
 		return nil, err
@@ -161,9 +156,9 @@ func (s *Station) Run(ctx context.Context, interval time.Duration) error {
 // rebuild makes the tracker from the calibration, if every camera has one for its size. Under mu.
 func (s *Station) rebuild() {
 	s.tracker = nil
-	if s.closeExt != nil {
-		s.closeExt()
-		s.closeExt = nil
+	if s.det != nil {
+		s.det.Close()
+		s.det = nil
 	}
 	hs := make([]vision.Homography, len(s.Cams))
 	for i, c := range s.Cams {
@@ -174,7 +169,7 @@ func (s *Station) rebuild() {
 		hs[i] = cc.Board
 	}
 	rings := s.cal.Board()
-	det, err := vision.NewDetector(hs, rings)
+	det, err := vision.NewDetector(hs, rings, s.tuning.Detector)
 	if err != nil {
 		s.fail(err)
 		return
@@ -182,10 +177,7 @@ func (s *Station) rebuild() {
 	if s.tuning.Threshold > 0 {
 		det.Threshold = s.tuning.Threshold
 	}
-	if s.tuning.Detector != "" {
-		s.closeExt = det.UseExternal(s.tuning.Detector)
-	}
-	s.tracker, s.homs = vision.NewTracker(det), hs
+	s.det, s.tracker, s.homs = det, vision.NewTracker(det), hs
 	if s.tuning.MotionShare > 0 {
 		s.tracker.MotionShare = s.tuning.MotionShare
 	}
@@ -512,7 +504,7 @@ func (s *Station) state(page int, darts bool, selected string) any {
 		status, phase = s.tracker.Phase()
 	}
 	return map[string]any{
-		"cams": cams, "status": status, "phase": phase, "log": s.log, "error": s.lastError(), "visit": s.visitView(), "stepMs": s.stepMs, "gapMs": s.gapMs, "detector": s.detectorName(),
+		"cams": cams, "status": status, "phase": phase, "log": s.log, "error": s.lastError(), "visit": s.visitView(), "stepMs": s.stepMs, "gapMs": s.gapMs,
 		"records": pageOf(all, page), "total": len(all), "page": page, "pageSize": pageSize, "latest": latest, "rings": s.cal.Board(),
 		"selected": sel, "selectedPage": selPage,
 		"targets": vision.CalibrationPoints(), "autoWarnPx": autoWarnPx,

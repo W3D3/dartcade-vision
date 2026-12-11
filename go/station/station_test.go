@@ -24,13 +24,13 @@ import (
 func TestStationScoresAndRecordsADart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	rig := vision.SynthRig(320, 180)
+	rig := vision.SynthRig(1280, 720)
 	var darts atomic.Pointer[[]vision.SynthDart]
 	darts.Store(&[]vision.SynthDart{})
 	cams := make([]*vision.Camera, len(rig))
 	for i, rc := range rig {
 		r, w := io.Pipe()
-		cams[i] = vision.ReadCamera(vision.Device{Name: fmt.Sprint("cam", i), Input: fmt.Sprint("cam", i)}, vision.Size{Width: 320, Height: 180, FPS: 30}, r)
+		cams[i] = vision.ReadCamera(vision.Device{Name: fmt.Sprint("cam", i), Input: fmt.Sprint("cam", i)}, vision.Size{Width: 1280, Height: 720, FPS: 30}, r)
 		go func() {
 			rng := rand.New(rand.NewPCG(uint64(i), 9))
 			for ctx.Err() == nil {
@@ -45,8 +45,8 @@ func TestStationScoresAndRecordsADart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// At 320×180 a dart is a smaller share of the board than at 720p, where the default is set
-	st, err := NewStation(cams, filepath.Join(dir, "state", "vision.json"), data, Tuning{MotionShare: 0.0005}) // a state dir not made yet
+	// A synthetic dart is thinner than a real one
+	st, err := NewStation(cams, filepath.Join(dir, "state", "vision.json"), data, Tuning{MotionShare: 0.0005, Detector: detectorBin(t)}) // a state dir not made yet
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func post(t *testing.T, url string, body any) {
 // The table pages through the records, newest first, and can hide the changes with no dart in.
 func TestStationPagesRecords(t *testing.T) {
 	data, _ := OpenDataset("")
-	st, err := NewStation(nil, filepath.Join(t.TempDir(), "vision.json"), data, Tuning{})
+	st, err := NewStation(nil, filepath.Join(t.TempDir(), "vision.json"), data, Tuning{Detector: "dartcade-vision"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestStationPagesRecords(t *testing.T) {
 		return p
 	}
 	// A fresh station: empty lists, not null, for the page
-	fresh, _ := NewStation(nil, filepath.Join(t.TempDir(), "vision.json"), &Dataset{}, Tuning{})
+	fresh, _ := NewStation(nil, filepath.Join(t.TempDir(), "vision.json"), &Dataset{}, Tuning{Detector: "dartcade-vision"})
 	if raw, _ := json.Marshal(fresh.state(0, false, "")); !bytes.Contains(raw, []byte(`"log":[]`)) || !bytes.Contains(raw, []byte(`"records":[]`)) {
 		t.Errorf("fresh state %s", raw)
 	}
@@ -235,7 +235,7 @@ func TestStationAutoCalibrates(t *testing.T) {
 	}
 	data, _ := OpenDataset("")
 	calPath := filepath.Join(t.TempDir(), "vision.json")
-	st, err := NewStation([]*vision.Camera{cam}, calPath, data, Tuning{})
+	st, err := NewStation([]*vision.Camera{cam}, calPath, data, Tuning{Detector: "dartcade-vision"})
 	if err != nil {
 		t.Fatal(err)
 	}

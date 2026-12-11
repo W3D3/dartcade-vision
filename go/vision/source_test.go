@@ -16,7 +16,7 @@ import (
 // the empty board again.
 func TestCameraSourceReplaysAVisit(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5, 6))
-	rig := SynthRig(320, 180)
+	rig := SynthRig(1280, 720)
 	t20, d16 := SynthDart{Tip: Point{0.02, 0.6}}, SynthDart{Tip: Point{-0.789, -0.573}, Turn: 0.2}
 	var shots [][]*image.Gray
 	add := func(n int, views func() []*image.Gray) {
@@ -47,10 +47,10 @@ func TestCameraSourceReplaysAVisit(t *testing.T) {
 		t.Fatal(err)
 	}
 	replay.Interval = time.Second / 15 // the shots above come in fours: 0.27 s each
-	det, _ := NewDetector(calibrations(rig), StandardRings)
+	det := newDetector(t, rig)
 	out := make(chan []Event, 16)
 	tr := NewTracker(det)
-	tr.MotionShare = 0.0005 // at 320×180 a dart is a smaller share of the board than at 720p
+	tr.MotionShare = 0.0005 // a synthetic dart is thinner than a real one
 	if err := (CameraSource{Shots: replay, Tracker: tr}).Run(context.Background(), out); err != nil {
 		t.Fatal(err)
 	}

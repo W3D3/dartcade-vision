@@ -2,21 +2,24 @@ package vision
 
 import (
 	"image"
+	"log/slog"
 	"math"
 	"slices"
+
+	"github.com/W3D3/dartcade-vision/go/detect"
 )
 
-// Detector finds a new dart's tip by comparing each camera's frame before and after it landed.
-// Classical, no learned model: the pixels that changed, their largest connected blob, the two ends
-// of its main axis, and the end the cameras agree on is the tip (see Locate).
+// Detector compares each camera's frames: how much changed, and whether a dart's worth did. Where a
+// new dart landed, the dartcade-vision binary finds (see Locate).
 type Detector struct {
 	toBoard   []Homography // image → board, per camera
 	toImage   []Homography // board → image, per camera
 	region    [][]bool     // per camera, the pixels on or near the board; built from the first frame
 	Threshold uint8        // a pixel changed when it differs by more than this
-	MinArea   int          // smaller blobs are noise
-	Rings     Rings        // the board's, for how sure a dart is
-	// Locator, when set, locates darts in Locate's place (the Rust detector, see UseExternal).
+	Rings     Rings        // the board's
+	bin       string
+	ext       *detect.Detector
+	// Locator, when set, locates darts in Locate's place.
 	Locator func(before, after, empty []*image.Gray) (Point, []Sighting, bool)
 }
 
@@ -33,9 +36,10 @@ type Sighting struct {
 	Area  int   // pixels in the blob
 }
 
-// NewDetector takes each camera's calibration (board → image) and the board's rings.
-func NewDetector(cams []Homography, rings Rings) (*Detector, error) {
-	d := &Detector{Threshold: 25, MinArea: 40, Rings: rings}
+// NewDetector takes each camera's calibration (board → image), the board's rings and the path of
+// the dartcade-vision binary.
+func NewDetector(cams []Homography, rings Rings, bin string) (*Detector, error) {
+	d := &Detector{Threshold: 25, Rings: rings, bin: bin}
 	for _, h := range cams {
 		inv, err := h.Inverse()
 		if err != nil {
@@ -82,190 +86,57 @@ func (d *Detector) regionOf(cam int, img *image.Gray) []bool {
 	return d.region[cam]
 }
 
-// Locate is where the dart that appeared between before and after landed. Each camera sees the
-// dart as a blob with two ends. Only the tip lies on the board plane, so only the tip maps to the
-// same board point from every camera; the flight, standing out of the plane, maps somewhere
-// different from each. So the tip is the end the cameras agree on, and the answer the median of
-// their chosen ends: a camera that saw something else (a shadow, a hand) is outvoted rather than
-// dropped, which on the owner's board stills scored more darts right than any cut-off. Two or more
-// cameras must see a dart (one camera alone can't score it), unless the rig has just one, which
-// falls back to the blob's narrower end. empty is the board before the visit's first dart (nil: not
-// known): it separates the new dart from a dart it knocked when the two merged into one blob.
+// Locate is where the dart that appeared between before and after landed, and each camera's view
+// of it, as the dartcade-vision binary finds them. empty is the board before the visit's first
+// dart (nil: not known). The binary starts on the first dart: its frames give the cameras' sizes.
 func (d *Detector) Locate(before, after, empty []*image.Gray) (Point, []Sighting, bool) {
 	if d.Locator != nil {
 		return d.Locator(before, after, empty)
 	}
-	// A camera's candidates for the tip: both ends of its largest change, and of its next largest
-	// if they're shaped like a dart (an old dart knocked, a shadow, a flight can be the largest)
-	type cand struct {
-		px, board Point
-		area      int
-	}
-	type view struct {
-		cam   int
-		cands []cand // the largest change's narrower end first
-	}
-	var views []view
-	for cam := range before {
-		v := view{cam: cam}
-		region := d.regionOf(cam, before[cam])
-		found := blobs(before[cam], after[cam], region, d.Threshold, 3)
-		if empty != nil && len(found) > 0 && elongation(found[0]) < mergedElongation {
-			// Not one dart's shape: the new dart and one it knocked merged. Only what was still empty
-			// board before can be the new dart.
-			region = slices.Clone(region)
-			for i, v := range before[cam].Pix {
-				region[i] = region[i] && absDiff(v, empty[cam].Pix[i]) <= d.Threshold
-			}
-			found = blobs(before[cam], after[cam], region, d.Threshold, 3)
+	if d.ext == nil {
+		cams := make([]detect.Camera, len(d.toImage))
+		for i, h := range d.toImage {
+			b := after[i].Bounds()
+			cams[i] = detect.Camera{Homography: [9]float64(h), Width: b.Dx(), Height: b.Dy()}
 		}
-		for i, blob := range found {
-			if len(blob) < max(d.MinArea, minDartBlob(after[cam])) { // a speck is no camera's view of a dart
-				break
-			}
-			if i > 0 && elongation(blob) < 3 {
-				continue
-			}
-			ends := endsOf(blob)
-			for j, p := range ends {
-				p = followTip(before[cam], after[cam], p, ends[1-j], d.Threshold/2)
-				v.cands = append(v.cands, cand{p, d.toBoard[cam].Apply(p), len(blob)})
-			}
-		}
-		if len(v.cands) > 0 {
-			views = append(views, v)
+		var err error
+		if d.ext, err = detect.Start(d.bin, cams, detect.Rings(d.Rings)); err != nil {
+			slog.Error("dartcade-vision", "err", err)
+			d.ext = nil
+			return Point{}, nil, false
 		}
 	}
-	sighting := func(v view, c cand) Sighting {
-		return Sighting{Cam: v.cam, Tip: c.board, Pixel: c.px, Area: c.area}
-	}
-	if len(views) < min(2, len(d.toBoard)) {
-		var seen []Sighting
-		for _, v := range views {
-			seen = append(seen, sighting(v, v.cands[0]))
-		}
-		return Point{}, seen, false
-	}
-	nearest := func(v view, p Point) cand {
-		best := v.cands[0]
-		for _, c := range v.cands[1:] {
-			if dist(c.board, p) < dist(best.board, p) {
-				best = c
-			}
-		}
-		return best
-	}
-	// The candidate the other cameras come closest to agreeing with
-	best, bestCost := views[0].cands[0].board, math.Inf(1)
-	for _, v := range views {
-		for _, c := range v.cands {
-			var cost float64
-			for _, o := range views {
-				if o.cam != v.cam {
-					cost += dist(c.board, nearest(o, c.board).board)
-				}
-			}
-			if cost < bestCost {
-				best, bestCost = c.board, cost
-			}
-		}
+	r, err := d.ext.Locate(empty, before, after)
+	if err != nil {
+		slog.Error("dartcade-vision", "err", err)
+		return Point{}, nil, false
 	}
 	var seen []Sighting
-	for _, v := range views {
-		seen = append(seen, sighting(v, nearest(v, best)))
+	for i, c := range r.Cameras {
+		if c.Saw != "dart" || c.Tip == nil {
+			continue
+		}
+		s := Sighting{Cam: i, Tip: Point{c.Tip.X, c.Tip.Y}, Area: c.AddedPx}
+		if c.TipPixel != nil {
+			s.Pixel = Point{c.TipPixel.X, c.TipPixel.Y}
+		}
+		seen = append(seen, s)
 	}
-	seen = withoutSlivers(seen)
-	xs, ys := make([]float64, len(seen)), make([]float64, len(seen))
-	for i, s := range seen {
-		xs[i], ys[i] = s.Tip.X, s.Tip.Y
-	}
-	tip := Point{median(xs), median(ys)}
-	if math.Hypot(tip.X, tip.Y) > 1.3 { // off the board: not a dart
-		return Point{}, seen, false
-	}
-	if spread, _ := d.Rings.Assess(tip, seen); spread > refineMM {
-		tip = d.overlapTip(before, after, tip)
-	}
-	return tip, seen, true
+	slog.Info("dartcade-vision", "result", r.Result, "segment", r.Segment.Name, "agreement", r.Agreement)
+	return Point{r.Tip.X, r.Tip.Y}, seen, r.Result == "dart"
 }
 
-// mergedElongation: a camera's largest change less elongated than this is two darts merged (one
-// dart alone was 4–15 on the owner's board, a new dart merged with one it knocked about 2).
-const mergedElongation = 3
-
-// refineMM: cameras' tips further apart than this are settled by overlapTip. On the owner's labelled
-// darts that took segments right from 42 % to 50 % and the p90 error from 16 to 10 mm (two darts got
-// worse, three much better).
-const refineMM = 10
-
-// overlapMM is how far from the cameras' answer overlapTip looks: further out, the overlap of
-// barrels and flights (thicker than the tip) wins.
-const overlapMM = 25
-
-// overlapTip is the point near p where every camera's change overlaps most. Only the tip lies on
-// the board, so only there do the cameras' changes meet (the board view shows it white): a camera
-// whose change thins out toward the tip stops short of it on its own, and the median with it.
-func (d *Detector) overlapTip(before, after []*image.Gray, near Point) Point {
-	const cell, box = 3.0 / 540, 2 // about 1 mm; the overlap is summed over 5×5 cells, so one noisy cell doesn't win
-	n := int(math.Ceil(overlapMM/MMPerUnit/cell)) + box
-	side := 2*n + 1
-	at := func(i, j int) Point { return Point{near.X + float64(i-n)*cell, near.Y + float64(j-n)*cell} }
-	score := make([]float64, side*side)
-	for j := range side {
-		for i := range side {
-			m, seen := 1.0, 0
-			for c, h := range d.toImage {
-				q := h.Apply(at(i, j))
-				a, okA := sample(after[c], q)
-				b, okB := sample(before[c], q)
-				if !okA || !okB {
-					continue
-				}
-				seen++
-				m = math.Min(m, math.Max(0, math.Min(1, (math.Abs(a-b)-8)/25)))
-			}
-			if seen >= 2 {
-				score[j*side+i] = m
-			}
-		}
+// Close stops the binary, if it was started.
+func (d *Detector) Close() {
+	if d.ext != nil {
+		d.ext.Close()
+		d.ext = nil
 	}
-	best, bestV := near, 0.0
-	for j := box; j < side-box; j++ {
-		for i := box; i < side-box; i++ {
-			if dist(at(i, j), near)*MMPerUnit > overlapMM {
-				continue
-			}
-			v := 0.0
-			for dy := -box; dy <= box; dy++ {
-				for dx := -box; dx <= box; dx++ {
-					v += score[(j+dy)*side+i+dx]
-				}
-			}
-			if v > bestV {
-				best, bestV = at(i, j), v
-			}
-		}
-	}
-	return best
 }
 
 // dartBlob is the smallest dart's blob as a share of a camera's frame: 120 px at 1280×720 (on
 // the owner's board the faintest dart was 210 px, light glinting on flights at most 53).
 const dartBlob = 120.0 / (1280 * 720)
-
-// withoutSlivers leaves out the cameras that see only a sliver of the dart (the rest behind darts
-// already in the board): their tip is far off while another camera sees many times more of it.
-func withoutSlivers(seen []Sighting) []Sighting {
-	big := 0
-	for _, s := range seen {
-		big = max(big, s.Area)
-	}
-	return slices.DeleteFunc(seen, func(s Sighting) bool { return s.Area*sliverShare < big })
-}
-
-// sliverShare: a camera whose dart is under 1/sliverShare of the best camera's is left out. On the
-// owner's labelled darts, sightings that small were up to 110 mm off.
-const sliverShare = 15
 
 func minDartBlob(img *image.Gray) int { return int(dartBlob * float64(len(img.Pix))) }
 
@@ -453,108 +324,6 @@ func blobs(a, b *image.Gray, region []bool, threshold uint8, n int) [][]image.Po
 	return all[:min(n, len(all))]
 }
 
-// endsOf is the two ends of the blob's main axis in pixel coordinates, the narrower end first.
-func endsOf(blob []image.Point) [2]Point {
-	var mx, my float64
-	for _, p := range blob {
-		mx, my = mx+float64(p.X), my+float64(p.Y)
-	}
-	n := float64(len(blob))
-	mx, my = mx/n, my/n
-	var sxx, syy, sxy float64
-	for _, p := range blob {
-		dx, dy := float64(p.X)-mx, float64(p.Y)-my
-		sxx, syy, sxy = sxx+dx*dx, syy+dy*dy, sxy+dx*dy
-	}
-	a := 0.5 * math.Atan2(2*sxy, sxx-syy)
-	ux, uy := math.Cos(a), math.Sin(a)
-	along, across := make([]float64, len(blob)), make([]float64, len(blob))
-	lo, hi := math.Inf(1), math.Inf(-1)
-	for i, p := range blob {
-		dx, dy := float64(p.X)-mx, float64(p.Y)-my
-		along[i], across[i] = dx*ux+dy*uy, -dx*uy+dy*ux
-		lo, hi = math.Min(lo, along[i]), math.Max(hi, along[i])
-	}
-	// The width of each end's last fifth: the narrower end is likelier the tip
-	end := 0.2 * (hi - lo)
-	var loEnd, hiEnd []float64
-	for i, t := range along {
-		if t <= lo+end {
-			loEnd = append(loEnd, across[i])
-		}
-		if t >= hi-end {
-			hiEnd = append(hiEnd, across[i])
-		}
-	}
-	// Each end is the pixels within a pixel of it, at their centres
-	at := func(t float64) Point {
-		var tx, ty, k float64
-		for i, p := range blob {
-			if math.Abs(along[i]-t) <= 1 {
-				tx, ty, k = tx+float64(p.X)+0.5, ty+float64(p.Y)+0.5, k+1
-			}
-		}
-		return Point{tx / k, ty / k}
-	}
-	if stddev(hiEnd) < stddev(loEnd) {
-		return [2]Point{at(hi), at(lo)}
-	}
-	return [2]Point{at(lo), at(hi)}
-}
-
-// followTip walks on from end, away from other (the blob's other end), while the line still
-// differs from before by more than threshold (within a pixel across), up to 40 px: the steel point
-// is thin and close to the board's own colour, so the blob, cut at the detector's threshold, often
-// stops short of it (on the owner's board in 9 of 46 camera views).
-func followTip(before, after *image.Gray, end, other Point, threshold uint8) Point {
-	dx, dy := end.X-other.X, end.Y-other.Y
-	l := math.Hypot(dx, dy)
-	if l == 0 {
-		return end
-	}
-	dx, dy = dx/l, dy/l
-	last, gap := end, 0
-	for t := 1.0; t <= 40; t++ {
-		p := Point{end.X + t*dx, end.Y + t*dy}
-		found := false
-		for _, w := range []float64{-1, 0, 1} {
-			q := Point{p.X - w*dy, p.Y + w*dx}
-			a, okA := sample(after, q)
-			b, okB := sample(before, q)
-			if okA && okB && math.Abs(a-b) > float64(threshold) {
-				found = true
-				break
-			}
-		}
-		if found {
-			last, gap = p, 0
-		} else if gap++; gap > 2 {
-			break
-		}
-	}
-	return last
-}
-
-// elongation is how much longer than wide the blob is (the square root of its covariance's
-// eigenvalues' ratio): a dart is long and thin, a shadow or a hand is not.
-func elongation(blob []image.Point) float64 {
-	var mx, my float64
-	for _, p := range blob {
-		mx, my = mx+float64(p.X), my+float64(p.Y)
-	}
-	n := float64(len(blob))
-	mx, my = mx/n, my/n
-	var sxx, syy, sxy float64
-	for _, p := range blob {
-		dx, dy := float64(p.X)-mx, float64(p.Y)-my
-		sxx, syy, sxy = sxx+dx*dx, syy+dy*dy, sxy+dx*dy
-	}
-	tr, det := sxx+syy, sxx*syy-sxy*sxy
-	disc := math.Sqrt(math.Max(0, tr*tr/4-det))
-	l1, l2 := tr/2+disc, tr/2-disc
-	return math.Sqrt(l1 / math.Max(l2, 1e-9))
-}
-
 func absDiff(a, b uint8) uint8 {
 	if a > b {
 		return a - b
@@ -568,19 +337,4 @@ func median(v []float64) float64 {
 		return s[len(s)/2]
 	}
 	return (s[len(s)/2-1] + s[len(s)/2]) / 2
-}
-
-func stddev(v []float64) float64 {
-	if len(v) == 0 {
-		return 0
-	}
-	var m, s float64
-	for _, x := range v {
-		m += x
-	}
-	m /= float64(len(v))
-	for _, x := range v {
-		s += (x - m) * (x - m)
-	}
-	return math.Sqrt(s / float64(len(v)))
 }

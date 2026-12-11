@@ -91,7 +91,6 @@ export const StationState = z.object({
   visit: list(VisitDart),
   stepMs: z.number(),
   gapMs: z.number(),
-  detector: z.string(),
   records: list(DartRecord),
   total: z.number(),
   page: z.number(),

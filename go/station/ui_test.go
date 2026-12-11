@@ -26,7 +26,7 @@ func needPages(t *testing.T) {
 func TestPagesServeTheirScripts(t *testing.T) {
 	needPages(t)
 	data, _ := OpenDataset("")
-	st, err := NewStation(nil, t.TempDir()+"/vision.json", data, Tuning{})
+	st, err := NewStation(nil, t.TempDir()+"/vision.json", data, Tuning{Detector: "dartcade-vision"}) // not run: no camera
 	if err != nil {
 		t.Fatal(err)
 	}

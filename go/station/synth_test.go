@@ -4,6 +4,8 @@ import (
 	"image"
 	"math"
 	"math/rand/v2"
+	"os"
+	"testing"
 
 	"github.com/W3D3/dartcade-vision/go/vision"
 )
@@ -35,4 +37,18 @@ func errorAgainst(h vision.Homography, truth func(vision.Point) vision.Point) fl
 		}
 	}
 	return worst
+}
+
+// detectorBin is the dartcade-vision binary at DARTCADE_VISION_BIN. Without it the test is skipped,
+// except in CI, which builds the binary first.
+func detectorBin(t *testing.T) string {
+	t.Helper()
+	bin := os.Getenv("DARTCADE_VISION_BIN")
+	if bin == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("DARTCADE_VISION_BIN not set")
+		}
+		t.Skip("DARTCADE_VISION_BIN not set: the dartcade-vision binary locates the darts")
+	}
+	return bin
 }

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -48,7 +49,7 @@ func runStation(args []string) {
 	noLock := fs.Bool("no-lock", false, "Leave exposure and white balance on automatic")
 	threshold := fs.Int("threshold", 25, "Gray levels a pixel must change by to count as changed")
 	motion := fs.Float64("motion", 0.2, "Percent of the board's pixels that must change between two shots for something to have moved")
-	detector := fs.String("detector", "", "Path of a dartcade-vision binary to locate darts with instead of the Go detector")
+	detector := fs.String("detector", "", "Path of the dartcade-vision binary (default: next to this one, else on the PATH)")
 	synthetic := fs.Bool("synthetic", false, "Three made-up cameras instead of the real ones, a dart landing every few seconds")
 	fs.Parse(args)
 
@@ -59,7 +60,7 @@ func runStation(args []string) {
 		fatal("bad --size", "size", *size)
 	}
 	s.FPS = *fps
-	tuning := station.Tuning{Threshold: uint8(*threshold), MotionShare: *motion / 100, Detector: *detector}
+	tuning := station.Tuning{Threshold: uint8(*threshold), MotionShare: *motion / 100}
 	var devs []vision.Device
 	var cams []*vision.Camera
 	if *synthetic {
@@ -87,6 +88,11 @@ func runStation(args []string) {
 			slog.Info("camera open", "cam", i, "input", d.Input)
 		}
 	}
+	bin, err := findDetector(*detector)
+	if err != nil {
+		fatal(err.Error())
+	}
+	tuning.Detector = bin
 	data, err := station.OpenDataset(*record)
 	if err != nil {
 		fatal("opening the dataset", "err", err)
@@ -120,6 +126,24 @@ func runStation(args []string) {
 		slog.Error("station stopped", "err", err)
 	}
 	data.Wait() // the last records' frames, so none is left half written
+}
+
+// findDetector is the dartcade-vision binary: path if given, else the one next to this binary, else
+// the one on the PATH.
+func findDetector(path string) (string, error) {
+	if path != "" {
+		return path, nil
+	}
+	if self, err := os.Executable(); err == nil {
+		next := filepath.Join(filepath.Dir(self), "dartcade-vision")
+		if _, err := os.Stat(next); err == nil {
+			return next, nil
+		}
+	}
+	if found, err := exec.LookPath("dartcade-vision"); err == nil {
+		return found, nil
+	}
+	return "", errors.New("no dartcade-vision binary next to this one or on the PATH (--detector)")
 }
 
 // defaultCalibration is vision.json in the user's config directory, or in the working directory.

@@ -158,11 +158,6 @@
     return null
   })
 
-  const DETECTOR = {
-    rust: { text: 'Rust detector (dartcade-vision)', class: 'bg-[#b7410e] text-white' },
-    go: { text: 'Go detector', class: 'bg-surface-chip text-text-muted' },
-  }
-
   const STATUS = {
     uncalibrated: 'bg-live text-bg',
     waiting: 'bg-surface-chip text-text',
@@ -187,25 +182,12 @@
       {station.phase}
     </div>
     <Scoreboard visit={station.visit} selected={null} big />
-    <span
-      class="fixed right-3 bottom-3 rounded-chip px-3 py-1 font-mono text-[2vw] font-semibold {DETECTOR[
-        station.detector === 'rust' ? 'rust' : 'go'
-      ].class}"
-    >
-      {DETECTOR[station.detector === 'rust' ? 'rust' : 'go'].text}
-    </span>
   </main>
 {:else}
   <div class="sticky top-0 z-20">
     <header class="flex flex-wrap items-center gap-2 border-b border-line bg-bg/95 px-4 py-2 backdrop-blur">
       <BrandMark size={26} />
       <h1 class="mr-2 font-display text-2xl uppercase">Vision <span class="text-sm text-text-dim normal-case">prototype</span></h1>
-      <span
-        class="rounded-chip px-2 py-0.5 font-mono text-xs font-semibold {DETECTOR[station.detector === 'rust' ? 'rust' : 'go'].class}"
-        title="Which detector locates the darts"
-      >
-        {DETECTOR[station.detector === 'rust' ? 'rust' : 'go'].text}
-      </span>
       <span
         class="text-xs {station.gapMs > 50 ? 'text-warn' : 'text-text-dim'}"
         title="How often a shot is taken, and how long one takes to process"
