@@ -1,5 +1,5 @@
 {
-  description = "dartcade-bridge: dart detection for dartcade";
+  description = "dartcade-vision: dart detection and camera calibration for dartcade";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
