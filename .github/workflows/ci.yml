@@ -62,7 +62,7 @@ jobs:
         run: |
           bin=$PWD/dist/dartcade-vision-${{ matrix.name }}
           [[ $RUNNER_OS == Windows ]] && bin=$(cygpath -m "$bin.exe")
-          cd go/detect && DARTCADE_VISION_BIN=$bin go test -count=1 -v ./...
+          cd go && DARTCADE_VISION_BIN=$bin go test -count=1 -v ./detect
       - uses: actions/upload-artifact@v4
         with:
           name: dartcade-vision-${{ matrix.name }}

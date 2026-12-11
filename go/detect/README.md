@@ -5,7 +5,7 @@ builds with `CGO_ENABLED=0`. Only `dartcade-vision` contains OpenCV, linked in s
 
 To use it in dartcade:
 
-1. Copy this directory to `bridge/internal/detect` and drop its `go.mod`.
+1. Import `github.com/W3D3/dartcade-vision/go/detect`.
 2. Ship the `dartcade-vision` binary next to the bridge. CI builds `dartcade-vision-<os>-<arch>` for
    the bridge's targets, and a `v*` tag attaches them to a release.
 3. Start one detector per board. Pass each camera's `vision.Homography` (board to image), its
@@ -35,4 +35,4 @@ fits, rings, err := detect.Calibrate(bin, cams, detect.Rings(rings), true) // ca
 A camera that can't be calibrated gets its reason in `Fit.Error`, worded for a person. With
 `fitRings`, every camera must calibrate, or `Calibrate` returns the error.
 
-Test it against the binary with `DARTCADE_VISION_BIN=$PWD/../../target/release/dartcade-vision go test`.
+Test it against the binary with `DARTCADE_VISION_BIN=$PWD/../target/release/dartcade-vision go test ./detect` in `go/`.

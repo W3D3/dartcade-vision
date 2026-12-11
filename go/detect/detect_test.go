@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// Needs the binary: DARTCADE_VISION_BIN=../../target/release/dartcade-vision go test (inside nix develop).
+// Needs the binary: DARTCADE_VISION_BIN=$PWD/../target/release/dartcade-vision go test ./detect in go/ (inside nix develop).
 func start(t *testing.T) *Detector {
 	bin := os.Getenv("DARTCADE_VISION_BIN")
 	if bin == "" {
