@@ -1,16 +1,21 @@
 //! Benchmark the detector on a labelled Dartcade vision dataset.
 //!
-//!   bench DATASET OUT [--go-junit GO_JUNIT] [--repeat N] [--cv-threads N]
+//!   bench DATASET OUT [--calibrate] [--min-right PCT] [--go-junit GO_JUNIT] [--repeat N] [--cv-threads N]
 //!
 //! Prints the tallies, writes OUT/junit.xml (one test per dart, named "<id> <label segment>")
 //! and OUT/darts.tsv, and with --go-junit lists the darts the two detectors disagree on.
+//! --calibrate calibrates every camera anew for each calibration the dataset was recorded with:
+//! from its first empty board and a click where that calibration puts the 20, then the rings
+//! measured. It prints how far that lands from the recorded calibration and scores the darts with it.
+//! --min-right PCT exits 1 when fewer than PCT % of all the labelled changes are right.
 //! --repeat N times each dart's detection N times and keeps the median (a CPU that scales
 //! its clock runs a lone few-millisecond burst slowly, which a live 30 fps loop does not).
 //! --cv-threads N sets OpenCV's own thread pool (default 1, see `Board::detect`).
 //! OUT holds nothing from the images, but keep it out of git anyway.
 
+use dartcade_vision::calibrate::{self, Gray};
 use dartcade_vision::detect::{Camera, Params};
-use dartcade_vision::geometry::{BoardPoint, Homography};
+use dartcade_vision::geometry::{BoardPoint, Homography, ImagePoint};
 use dartcade_vision::scoring::Rings;
 use dartcade_vision::{Board, Outcome};
 use opencv::core::Mat;
@@ -125,20 +130,85 @@ fn read_junit(path: &Path) -> BTreeMap<String, bool> {
     out
 }
 
+fn homographies(rec: &Record) -> Vec<[f64; 9]> {
+    let homs = rec.json["homographies"].as_array().expect("homographies");
+    homs.iter().map(|h| std::array::from_fn(|i| h[i].as_f64().expect("homography"))).collect()
+}
+
+/// A calibration: every camera's homography (board -> image) and the board's rings.
+type Calibration = (Vec<[f64; 9]>, Rings);
+
+/// Every camera calibrated anew from the empty board in dir, clicked where `recorded` puts the
+/// middle of the 20's bed, then the rings measured. Prints how far it lands from `recorded`.
+fn calibrate_anew(dir: &Path, recorded: &Calibration) -> Result<Calibration, String> {
+    let mats: Vec<Mat> = (0..recorded.0.len()).map(|c| gray(&dir.join(format!("before-{c}.png")))).collect();
+    let imgs: Vec<Gray> = mats.iter().map(|m| Gray { width: m.cols() as usize, height: m.rows() as usize, pix: m.data_bytes().unwrap() }).collect();
+    let mut fits = Vec::new();
+    for (c, h) in recorded.0.iter().enumerate() {
+        let to_image = |p: BoardPoint| -> ImagePoint {
+            let w = h[6] * p.x + h[7] * p.y + h[8];
+            ImagePoint::new((h[0] * p.x + h[1] * p.y + h[2]) / w, (h[3] * p.x + h[4] * p.y + h[5]) / w)
+        };
+        let fit = calibrate::auto_calibrate(imgs[c], to_image(BoardPoint { x: 0.0, y: 0.78 }), &recorded.1).map_err(|e| format!("camera {c}: {e}"))?;
+        fits.push(fit.homography);
+    }
+    let (rings, fits) = calibrate::fit_rings(&imgs, &fits, Rings::REGULATION)?;
+    for (c, (fit, h)) in fits.iter().zip(&recorded.0).enumerate() {
+        // the most the two put the double ring apart
+        let at = |h: &[f64; 9], a: f64| {
+            let w = h[6] * a.cos() + h[7] * a.sin() + h[8];
+            ((h[0] * a.cos() + h[1] * a.sin() + h[2]) / w, (h[3] * a.cos() + h[4] * a.sin() + h[5]) / w)
+        };
+        let apart = (0..180).map(|k| {
+            let a = k as f64 * std::f64::consts::PI / 90.0;
+            let (p, q) = (at(&fit.homography, a), at(h, a));
+            (p.0 - q.0).hypot(p.1 - q.1)
+        }).fold(0.0, f64::max);
+        println!("  camera {c}: {} edges, fit {:.2} px ({:.2} mm), double ring at most {apart:.2} px from the recorded", fit.points, fit.error_px, fit.error_mm);
+    }
+    let mm = |r: &Rings| format!("{:.1} {:.1} {:.1} {:.1} {:.1}", r.bull25 * 170.0, r.treble_inner * 170.0, r.treble_outer * 170.0, r.double_inner * 170.0, 170.0);
+    println!("  rings (mm) recorded {}  measured {}", mm(&recorded.1), mm(&rings));
+    Ok((fits.iter().map(|f| f.homography).collect(), rings))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: bench DATASET OUT [--go-junit FILE] [--repeat N] [--cv-threads N]";
+    let usage = "usage: bench DATASET OUT [--calibrate] [--min-right PCT] [--go-junit FILE] [--repeat N] [--cv-threads N]";
     let dataset = PathBuf::from(args.get(1).expect(usage));
     let out = PathBuf::from(args.get(2).expect(usage));
     let go_junit = args.iter().position(|a| a == "--go-junit").map(|i| PathBuf::from(&args[i + 1]));
     let repeat: usize = args.iter().position(|a| a == "--repeat").map_or(1, |i| args[i + 1].parse().expect(usage));
     let cv_threads: i32 = args.iter().position(|a| a == "--cv-threads").map_or(1, |i| args[i + 1].parse().expect(usage));
+    let anew = args.iter().any(|a| a == "--calibrate");
+    let min_right: Option<f64> = args.iter().position(|a| a == "--min-right").map(|i| args[i + 1].parse().expect(usage));
     opencv::core::set_num_threads(cv_threads).unwrap();
     std::fs::create_dir_all(&out).unwrap();
 
     let records = load_records(&dataset);
     let params = Params::default();
     let mut darts: Vec<Dart> = Vec::new();
+
+    // The calibration each dart is scored with: the recorded one, or with --calibrate one made
+    // anew per recorded calibration
+    let recorded = |rec: &Record| -> Calibration { (homographies(rec), Rings::from_dartcade(&rec.json["rings"])) };
+    let mut made: Vec<(Calibration, Calibration)> = Vec::new();
+    if anew {
+        for rec in records.iter().filter(|r| r.index == 0) {
+            let rc = recorded(rec);
+            if made.iter().any(|(r, _)| *r == rc) {
+                continue;
+            }
+            println!("calibrating from {}", rec.id);
+            let t0 = Instant::now();
+            match calibrate_anew(&rec.dir, &rc) {
+                Ok(c) => {
+                    println!("  in {:.1} s", t0.elapsed().as_secs_f64());
+                    made.push((rc, c));
+                }
+                Err(e) => println!("  failed: {e}"),
+            }
+        }
+    }
 
     for (i, rec) in records.iter().enumerate() {
         let label = &rec.json["label"];
@@ -155,7 +225,15 @@ fn main() {
             j -= 1;
         }
 
-        let homs = rec.json["homographies"].as_array().expect("homographies");
+        let rc = recorded(rec);
+        let (homs, rings) = if anew {
+            match made.iter().find(|(r, _)| *r == rc) {
+                Some((_, c)) => c.clone(),
+                None => continue, // its calibration couldn't be made anew
+            }
+        } else {
+            rc
+        };
         let cams = homs.len();
         let before: Vec<Mat> = (0..cams).map(|c| gray(&rec.dir.join(format!("before-{c}.png")))).collect();
         let after: Vec<Mat> = (0..cams).map(|c| gray(&rec.dir.join(format!("after-{c}.png")))).collect();
@@ -164,13 +242,12 @@ fn main() {
 
         let cameras: Vec<Camera> = homs
             .iter()
-            .map(|hv| {
-                let v: Vec<f64> = hv.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+            .map(|v| {
                 let m = [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]];
                 Camera::new(Homography::from_board_to_image(m).expect("singular homography"), 0.5, w, h).unwrap()
             })
             .collect();
-        let board = Board { cameras, params, rings: Rings::from_dartcade(&rec.json["rings"]) };
+        let board = Board { cameras, params, rings };
 
         let mut times = Vec::with_capacity(repeat);
         let mut result = None;
@@ -213,6 +290,8 @@ fn main() {
             println!("{kind:<12} {}", tally(&set));
         }
     }
+    let right_pct = 100.0 * darts.iter().filter(|d| d.right).count() as f64 / darts.len().max(1) as f64;
+    println!("{:<12} {} labelled changes, {right_pct:.1}% right", "all", darts.len());
 
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     let failures = darts.iter().filter(|d| !d.right).count();
@@ -266,4 +345,10 @@ fn main() {
         }
     }
     println!("junit: {}", out.join("junit.xml").display());
+    if let Some(min) = min_right {
+        if right_pct < min {
+            println!("FAIL: {right_pct:.1}% right, below {min}%");
+            std::process::exit(1);
+        }
+    }
 }

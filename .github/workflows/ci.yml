@@ -62,3 +62,37 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+
+  # The detector and the calibration scored on the labelled vision dataset. The dataset is private
+  # camera footage that never leaves the machine it lives on, so this runs on a self-hosted runner
+  # there (labels self-hosted and vision-dataset, with Nix), given the dataset's path in the
+  # repository variable VISION_DATASET. Skipped until that variable is set.
+  bench:
+    if: vars.VISION_DATASET != ''
+    runs-on: [self-hosted, vision-dataset]
+    defaults:
+      run:
+        shell: bash # with pipefail, so tee keeps the bench's failure
+    env:
+      VISION_DATASET: ${{ vars.VISION_DATASET }}
+      MIN_RIGHT: ${{ vars.BENCH_MIN_RIGHT || '84' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: bench with the recorded calibration
+        run: nix develop --command cargo run --release --bin bench -- "$VISION_DATASET" bench/recorded --min-right "$MIN_RIGHT" | tee bench-recorded.txt
+      - name: bench with the calibration made anew
+        if: ${{ !cancelled() }}
+        run: nix develop --command cargo run --release --bin bench -- "$VISION_DATASET" bench/calibrated --calibrate --min-right "$MIN_RIGHT" | tee bench-calibrated.txt
+      - name: summary
+        if: ${{ !cancelled() }}
+        run: |
+          for run in recorded calibrated; do
+            [[ -f bench-$run.txt ]] || continue
+            printf '### %s calibration\n\n```\n' "$run"; grep -v '^junit:' "bench-$run.txt"; printf '```\n\n'
+          done >> "$GITHUB_STEP_SUMMARY"
+      # Labels and results only, nothing from the images
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: bench
+          path: bench/*/junit.xml
