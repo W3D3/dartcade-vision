@@ -162,11 +162,9 @@ func TestStationScoresAndRecordsADart(t *testing.T) {
 	post(t, srv.URL+"/api/click", map[string]any{"id": first, "cam": 1, "pixel": rig[1].Board.Apply(tip)})
 	post(t, srv.URL+"/api/mark", map[string]any{"id": second, "kind": LabelMiss})
 
-	var files []string
-	for deadline := time.Now().Add(15 * time.Second); len(files) < 21 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		all, _ := filepath.Glob(filepath.Join(data.Dir(), "*", "*"))
-		files = slices.DeleteFunc(all, func(f string) bool { return strings.HasPrefix(filepath.Base(f), "clip-") })
-	}
+	data.Wait()
+	all, _ := filepath.Glob(filepath.Join(data.Dir(), "*", "*"))
+	files := slices.DeleteFunc(all, func(f string) bool { return strings.HasPrefix(filepath.Base(f), "clip-") })
 	if len(files) != 21 { // per record: before and after of each camera, and record.json
 		t.Errorf("recorded %v", files)
 	}
