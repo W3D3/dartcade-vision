@@ -25,10 +25,29 @@
 //! cameras' lines meet in the segment: all, some, or none (one camera's own tip). A camera "saw" a
 //! dart land, some other change (a dart knocked or pulled), or nothing. A failed request answers
 //! {"error": "..."} and the next one is read. EOF on stdin ends the process.
+//!
+//!   dartcade-vision calibrate
+//!
+//! Calibrates once and exits. stdin, first line:
+//!   {"v": 1, "cameras": [{"width": W, "height": H, and one of
+//!                         "twenty": {..}            a click on the 20's bed: the board found from it,
+//!                         "clicks": [5 points]      clicks on the points `calibrate::click_points` names,
+//!                         "homography": [9 numbers] a calibration within a few pixels, fitted to the board's edges
+//!                        }, ...],
+//!    "rings": {..}, "fit_rings": true | false}
+//! then every camera's 8-bit gray frame of the empty board, as above. With fit_rings the board's
+//! rings are measured from every camera too, and each camera fitted to them.
+//! stdout, one line:
+//!   {"cameras": [{"homography": [..], "points": n, "error_px": .., "error_mm": ..} | {"error": "..."}, ...],
+//!    "rings": {..}}
+//! points is how many of the board's edges the fit rests on (0 for clicks). rings is what was
+//! measured, or what was sent. A request that can't be read, or rings that can't be fitted, answer
+//! {"error": "..."}.
 
+use dartcade_vision::calibrate::{self, Fit, Gray};
 use dartcade_vision::detect::{Camera, Params, Read};
 use dartcade_vision::election::Agreement;
-use dartcade_vision::geometry::{BoardPoint, Homography};
+use dartcade_vision::geometry::{BoardPoint, Homography, ImagePoint};
 use dartcade_vision::scoring::Rings;
 use dartcade_vision::{Board, Outcome};
 use opencv::core::Mat;
@@ -100,11 +119,72 @@ fn answer(board: &Board, frames: &[Mat]) -> Value {
     }
 }
 
+fn rings_json(r: &Rings) -> Value {
+    json!({"bull50": r.bull50, "bull25": r.bull25, "single": r.treble_inner, "treble": r.treble_outer, "outer": r.double_inner})
+}
+
+fn fit_json(f: Result<Fit, String>) -> Value {
+    match f {
+        Ok(f) => json!({"homography": f.homography, "points": f.points, "error_px": f.error_px, "error_mm": f.error_mm}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+/// The answer to a `calibrate` request: its first line, then the frames read from input.
+fn calibration(line: &str, input: &mut impl std::io::Read) -> Result<Value, String> {
+    let req: Value = serde_json::from_str(line).map_err(|e| format!("request: {e}"))?;
+    if req["v"].as_i64() != Some(VERSION) {
+        return Err(format!("request: protocol version {} wanted, got {}", VERSION, req["v"]));
+    }
+    let cams = req["cameras"].as_array().filter(|c| !c.is_empty()).ok_or("request: no cameras")?;
+    let point = |v: &Value| Some(ImagePoint::new(v["x"].as_f64()?, v["y"].as_f64()?));
+    let mut frames = Vec::new();
+    for (i, c) in cams.iter().enumerate() {
+        let (w, h) = (c["width"].as_u64().unwrap_or(0) as usize, c["height"].as_u64().unwrap_or(0) as usize);
+        if w < 2 || h < 2 {
+            return Err(format!("request: camera {i} needs its width and height"));
+        }
+        let mut pix = vec![0; w * h];
+        input.read_exact(&mut pix).map_err(|e| format!("camera {i} frame: {e}"))?;
+        frames.push((w, h, pix));
+    }
+    let imgs: Vec<Gray> = frames.iter().map(|(w, h, pix)| Gray { width: *w, height: *h, pix }).collect();
+    let rings = Rings::from_dartcade(&req["rings"]);
+    let fits: Vec<Result<Fit, String>> = cams
+        .iter()
+        .zip(&imgs)
+        .map(|(c, img)| {
+            if let Some(twenty) = point(&c["twenty"]) {
+                calibrate::auto_calibrate(*img, twenty, &rings)
+            } else if let Some(clicks) = c["clicks"].as_array() {
+                calibrate::from_clicks(&clicks.iter().filter_map(point).collect::<Vec<_>>())
+            } else if let Some(h) = c["homography"].as_array().filter(|h| h.len() == 9) {
+                calibrate::refine(*img, &std::array::from_fn(|i| h[i].as_f64().unwrap_or(f64::NAN)), &rings)
+            } else {
+                Err("no twenty, clicks or homography".into())
+            }
+        })
+        .collect();
+    if req["fit_rings"].as_bool() != Some(true) {
+        return Ok(json!({"cameras": fits.into_iter().map(fit_json).collect::<Vec<_>>(), "rings": rings_json(&rings)}));
+    }
+    let homs = fits.iter().enumerate().map(|(i, f)| f.as_ref().map(|f| f.homography).map_err(|e| format!("camera {i}: {e}"))).collect::<Result<Vec<_>, _>>()?;
+    let (rings, fits) = calibrate::fit_rings(&imgs, &homs, rings)?;
+    Ok(json!({"cameras": fits.into_iter().map(|f| fit_json(Ok(f))).collect::<Vec<_>>(), "rings": rings_json(&rings)}))
+}
+
 fn main() {
     opencv::core::set_num_threads(1).unwrap(); // see Board::detect
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut out = std::io::stdout().lock();
+    if std::env::args().nth(1).as_deref() == Some("calibrate") {
+        let mut line = String::new();
+        input.read_line(&mut line).unwrap();
+        let answer = calibration(&line, &mut input).unwrap_or_else(|e| json!({"error": e}));
+        writeln!(out, "{answer}").unwrap();
+        return;
+    }
     let mut line = String::new();
     input.read_line(&mut line).unwrap();
     let parsed = serde_json::from_str::<Value>(&line).map_err(|e| format!("config: {e}")).and_then(|c| board_of(&c));

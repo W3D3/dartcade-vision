@@ -22,4 +22,17 @@ To use it in dartcade:
 `Segment` has the backend's `Segment` shape. `Result.Cameras` holds each camera's read, for the
 debug views.
 
+To calibrate, where the vision station calls `vision.AutoCalibration` for one camera, or
+`vision.FitRings` for all of them, call `detect.Calibrate` instead:
+
+```go
+// one camera from a click on the 20's bed
+fits, _, err := detect.Calibrate(bin, []detect.CalibrateCamera{{Frame: img, Twenty: &click}}, detect.Rings(rings), false)
+// every camera refined and the rings measured
+fits, rings, err := detect.Calibrate(bin, cams, detect.Rings(rings), true) // cams[i].Homography set
+```
+
+A camera that can't be calibrated gets its reason in `Fit.Error`, worded for a person. With
+`fitRings`, every camera must calibrate, or `Calibrate` returns the error.
+
 Test it against the binary with `DARTCADE_VISION_BIN=$PWD/../../target/release/dartcade-vision go test`.
