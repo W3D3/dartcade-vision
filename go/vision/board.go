@@ -52,7 +52,7 @@ func numberAt(p Point) int {
 type Segment struct {
 	Name       string `json:"name"`
 	Number     int    `json:"number"`
-	Bed        string `json:"bed"` // Outside, SingleOuter, Single, Triple, Double
+	Bed        string `json:"bed"` // Outside, SingleInner, SingleOuter, Single, Triple, Double
 	Multiplier int    `json:"multiplier"`
 }
 
@@ -70,6 +70,8 @@ func (rs Rings) SegmentAt(p Point) Segment {
 		return Segment{Name: fmt.Sprintf("D%d", num), Number: num, Bed: "Double", Multiplier: 2}
 	case r > rs.Single && r <= rs.Treble:
 		return Segment{Name: fmt.Sprintf("T%d", num), Number: num, Bed: "Triple", Multiplier: 3}
+	case r <= rs.Single:
+		return Segment{Name: fmt.Sprintf("S%d", num), Number: num, Bed: "SingleInner", Multiplier: 1}
 	default:
 		return Segment{Name: fmt.Sprintf("S%d", num), Number: num, Bed: "SingleOuter", Multiplier: 1}
 	}

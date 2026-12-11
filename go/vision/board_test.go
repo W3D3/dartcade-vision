@@ -27,6 +27,9 @@ func TestDartAt(t *testing.T) {
 	if d.Segment.Name != "T20" || d.Score != 60 || d.Segment.Bed != "Triple" {
 		t.Errorf("T20: %+v", d)
 	}
+	if in, out := StandardRings.SegmentAt(Point{0, 0.3}).Bed, StandardRings.SegmentAt(Point{0, 0.8}).Bed; in != "SingleInner" || out != "SingleOuter" {
+		t.Errorf("singles: %s, %s", in, out)
+	}
 	if d.Tip != (Point{0, 0.6}) {
 		t.Errorf("tip: %+v", d.Tip)
 	}
