@@ -16,23 +16,23 @@ npm run typecheck && npm run lint && npm test
 
 ## Working on the pages without a board
 
-A synthetic station serves the page with three made-up cameras. It starts uncalibrated, throws a
-dart every few seconds and pulls them out after three. Its calibration and the darts it records go
-to `VISION_SERVE_DIR` (default: a temporary directory).
+`--synthetic` serves the station with three made-up cameras. It starts uncalibrated, throws a dart
+every few seconds and pulls them out after three. It logs where the 20 and the five points to click
+by hand are in each camera's image.
 
 ```sh
 # in go/
-VISION_SERVE=localhost:8177 go test ./station -run TestServeSynthStation -count=1 -timeout 0 -v
+go run ./cmd/dartcade-vision-station --synthetic --listen localhost:8177 \
+  --calibration /tmp/station/vision.json --record /tmp/station/dataset
 ```
 
 It serves the pages it was built with. For live reloading, run `npm run dev` here as well and open
 http://localhost:5173/station.html: Vite proxies the API to the station on port 8177
-(`VISION_STATION` sets another). The test log prints where the 20 and the five points to click by
-hand are in each camera's image.
+(`VISION_STATION` sets another).
 
 To try the labeller, point `dartcade-vision-station label` at the recorded dataset (a copy, if the
 station still writes to it):
 
 ```sh
-go run ./cmd/dartcade-vision-station label --listen localhost:8178 "$VISION_SERVE_DIR/dataset"
+go run ./cmd/dartcade-vision-station label --listen localhost:8178 /tmp/station/dataset
 ```

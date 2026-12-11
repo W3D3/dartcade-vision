@@ -49,43 +49,49 @@ func runStation(args []string) {
 	threshold := fs.Int("threshold", 25, "Gray levels a pixel must change by to count as changed")
 	motion := fs.Float64("motion", 0.2, "Percent of the board's pixels that must change between two shots for something to have moved")
 	detector := fs.String("detector", "", "Path of a dartcade-vision binary to locate darts with instead of the Go detector")
+	synthetic := fs.Bool("synthetic", false, "Three made-up cameras instead of the real ones, a dart landing every few seconds")
 	fs.Parse(args)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	devs, err := vision.ListDevices(ctx)
-	if err != nil {
-		fatal("listing the cameras", "err", err)
-	}
-	if *list {
-		for _, d := range devs {
-			fmt.Println(d.Input)
-		}
-		return
-	}
-	devs, err = pickDevices(devs, *cameras)
-	if err != nil {
-		fatal(err.Error())
-	}
 	var s vision.Size
 	if _, err := fmt.Sscanf(*size, "%dx%d", &s.Width, &s.Height); err != nil {
 		fatal("bad --size", "size", *size)
 	}
 	s.FPS = *fps
-
-	cams := make([]*vision.Camera, len(devs))
-	for i, d := range devs {
-		if cams[i], err = vision.OpenCamera(ctx, d, s); err != nil {
-			fatal("opening a camera", "input", d.Input, "err", err)
+	tuning := station.Tuning{Threshold: uint8(*threshold), MotionShare: *motion / 100, Detector: *detector}
+	var devs []vision.Device
+	var cams []*vision.Camera
+	if *synthetic {
+		cams, *noLock = synthCameras(ctx, s), true
+		tuning.MotionShare = 0.0005 // a synthetic dart is thinner than a real one
+	} else {
+		var err error
+		if devs, err = vision.ListDevices(ctx); err != nil {
+			fatal("listing the cameras", "err", err)
 		}
-		slog.Info("camera open", "cam", i, "input", d.Input)
+		if *list {
+			for _, d := range devs {
+				fmt.Println(d.Input)
+			}
+			return
+		}
+		if devs, err = pickDevices(devs, *cameras); err != nil {
+			fatal(err.Error())
+		}
+		cams = make([]*vision.Camera, len(devs))
+		for i, d := range devs {
+			if cams[i], err = vision.OpenCamera(ctx, d, s); err != nil {
+				fatal("opening a camera", "input", d.Input, "err", err)
+			}
+			slog.Info("camera open", "cam", i, "input", d.Input)
+		}
 	}
 	data, err := station.OpenDataset(*record)
 	if err != nil {
 		fatal("opening the dataset", "err", err)
 	}
-	st, err := station.NewStation(cams, *calPath, data,
-		station.Tuning{Threshold: uint8(*threshold), MotionShare: *motion / 100, Detector: *detector})
+	st, err := station.NewStation(cams, *calPath, data, tuning)
 	if err != nil {
 		fatal("starting the station", "err", err)
 	}
