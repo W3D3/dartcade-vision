@@ -102,8 +102,9 @@ On the Pi, with ffmpeg installed and nothing else using the cameras:
 ```
 
 Open `http://<pi>:8077`. The station finds `dartcade-vision` next to itself (`--detector` gives
-another). The calibration is kept in `~/.config/dartcade-vision/vision.json` (`--calibration`). If
-the Pi falls behind, try `--fps 15`.
+another). The calibration is kept where the bridge keeps its config: `$DARTCADE_CONFIG_DIR/vision.json`,
+else `~/.config/dartcade/vision.json` (`--calibration` gives another). If the Pi falls behind, try
+`--fps 15`.
 
 To work on the page without a board, `--synthetic` serves three made-up cameras: see
 [ui/README.md](ui/README.md).

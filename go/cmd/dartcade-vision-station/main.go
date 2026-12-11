@@ -157,13 +157,17 @@ func findDetector(path string) (string, error) {
 	return "", errors.New("no dartcade-vision binary next to this one or on the PATH (--detector)")
 }
 
-// defaultCalibration is vision.json in the user's config directory, or in the working directory.
+// defaultCalibration is vision.json where dartcade's bridge keeps its config: $DARTCADE_CONFIG_DIR,
+// else dartcade in the user's config directory, else the working directory.
 func defaultCalibration() string {
+	if dir := os.Getenv("DARTCADE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, "vision.json")
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "vision.json"
 	}
-	return filepath.Join(dir, "dartcade-vision", "vision.json")
+	return filepath.Join(dir, "dartcade", "vision.json")
 }
 
 // pickDevices is the cameras named in list (comma-separated inputs), or all of them.
