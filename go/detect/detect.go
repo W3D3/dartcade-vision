@@ -178,12 +178,14 @@ func writeGray(w io.Writer, img *image.Gray) error {
 
 // CalibrateCamera is one camera's part of a calibration: its frame of the empty board, and one of
 // Twenty (a click on the 20's bed, from which the board is found), Clicks (on the five points
-// dartcade-vision's calibrate::click_points names) or Homography (a calibration within a few
-// pixels, fitted to the board's edges).
+// dartcade-vision's calibrate::click_points names), Previous (an earlier calibration of the
+// camera, which may have moved since: the board is found with the 20 where that had it) or
+// Homography (a calibration within a few pixels, fitted to the board's edges).
 type CalibrateCamera struct {
 	Frame      *image.Gray `json:"-"`
 	Twenty     *Point      `json:"twenty,omitempty"`
 	Clicks     []Point     `json:"clicks,omitempty"`
+	Previous   *[9]float64 `json:"previous,omitempty"`
 	Homography *[9]float64 `json:"homography,omitempty"`
 }
 

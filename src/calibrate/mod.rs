@@ -2,6 +2,7 @@
 //! the board's own ring sizes.
 //!
 //! - `auto_calibrate` finds the board from one click on the 20's bed.
+//! - `from_previous` finds it with no click, the 20 where an earlier calibration of the camera had it.
 //! - `from_clicks` fits the five points of `click_points` clicked by hand.
 //! - `refine` fits a homography already within a few pixels to the board's own edges.
 //! - `fit_rings` measures the board's ring wires from every camera and fits each camera to them.
@@ -15,7 +16,7 @@ mod refine;
 #[cfg(test)]
 mod synth;
 
-pub use auto::auto_calibrate;
+pub use auto::{auto_calibrate, from_previous};
 pub use refine::{fit_rings, refine};
 
 use crate::geometry::{BoardPoint, ImagePoint};

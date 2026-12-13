@@ -1,7 +1,7 @@
 <script lang="ts">
   // One camera: its live picture (or the selected dart's frame), the board drawn from its
   // calibration, and where it is in calibrating.
-  import { Crosshair, Hand, LoaderCircle, Maximize2, Minimize2, Scan } from '@lucide/svelte'
+  import { Crosshair, Hand, LoaderCircle, Maximize2, Minimize2, Scan, Target } from '@lucide/svelte'
   import type { CamState, DartRecord, Point, Rings } from '$lib/api'
   import { COLOURS, cross, dartMarks, scaleFor, through, wires } from '$lib/board'
   import ZoomView from '$lib/ZoomView.svelte'
@@ -17,6 +17,7 @@
     status,
     onpick,
     onauto,
+    ontwenty,
     onmanual,
   }: {
     index: number
@@ -29,6 +30,7 @@
     status: CamStatus
     onpick?: (p: Point) => void
     onauto: () => void
+    ontwenty: () => void
     onmanual: () => void
   } = $props()
 
@@ -114,9 +116,16 @@
       class="btn"
       class:btn-primary={!cam.calibrated}
       disabled={busy}
-      title="Click the 20 on the empty board: the rest is found"
+      title={cam.calibrated
+        ? 'Find the board again on the empty board, the 20 where this calibration has it: no click'
+        : 'Click the 20 on the empty board: the rest is found'}
       onclick={onauto}><Scan size={16} /> Auto-calibrate</button
     >
+    {#if cam.calibrated}
+      <button class="btn" disabled={busy} title="Click the 20 on the empty board: the rest is found" onclick={ontwenty}
+        ><Target size={16} /> Click the 20</button
+      >
+    {/if}
     <button class="btn" disabled={busy} title="Click four wires and the bull" onclick={onmanual}><Hand size={16} /> By hand</button>
     <span class="ml-auto text-right text-xs text-text-dim">
       {cam.width}×{cam.height}{cam.delayMs ? ` · ${cam.delayMs} ms behind` : ''}{cam.lock ? ` · ${cam.lock}` : ''}

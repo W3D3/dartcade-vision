@@ -1,4 +1,4 @@
-//! Finding the board in a camera's view from one click.
+//! Finding the board in a camera's view from one click, or from an earlier calibration.
 
 use super::conic::{ellipses, view_from_circle};
 use super::plane::{apply, inverse, mul, Pt, DEGENERATE, H};
@@ -18,6 +18,12 @@ const MAX_AUTO_ERROR_PX: f64 = 1.25;
 /// (rings on other rings) but finds far fewer: 330–560 on real cameras 10–25 % off.
 const MIN_AUTO_POINTS: usize = 600;
 
+/// The most the board may look turned, in board terms, since the calibration `from_previous`
+/// remembers the 20 from. The dark beds are 36° apart, so past 18° the nearest is the wrong one;
+/// refusing past 9° leaves a margin either side, and only a turn of 27° or more (far more than a
+/// camera knocked on its mount) gives a calibration turned by two segments.
+const MAX_TURN: f64 = 9.0 * PI / 180.0;
+
 /// A camera's calibration found in img (its view of the empty board) from one click anywhere on
 /// the 20's bed:
 ///
@@ -35,35 +41,27 @@ const MIN_AUTO_POINTS: usize = 600;
 /// click on another dark bed (the 12 or 18) gives a calibration turned by two segments that no
 /// check here can tell.
 pub fn auto_calibrate(img: Gray, twenty: ImagePoint, rings: &Rings) -> Result<Fit, String> {
-    let pix = halve(img);
-    let small = Gray { width: img.width / 2, height: img.height / 2, pix: &pix };
-    let bull = find_bull(small)?;
-    let view = fit_view(small, bull)?;
-    // The rotation that puts the 20 (the board's +y) towards the click, to a quarter degree
-    let want = (twenty.y / 2.0 - bull.y).atan2(twenty.x / 2.0 - bull.x);
-    let turned = |r: f64| mul(&view, &[r.cos(), -r.sin(), 0.0, r.sin(), r.cos(), 0.0, 0.0, 0.0, 1.0]);
-    let (mut rho, mut best_diff) = (0.0, f64::INFINITY);
-    let mut r = 0.0;
-    while r < 2.0 * PI {
-        let q = apply(&turned(r), Pt::new(0.0, 0.78));
-        let a = (q.y - bull.y).atan2(q.x - bull.x) - want;
-        let d = (a - (a / (2.0 * PI)).round() * 2.0 * PI).abs();
-        if d < best_diff {
-            (rho, best_diff) = (r, d);
+    let fit = locate(img, rings, |small, bull, turned| {
+        // The rotation that puts the 20 (the board's +y) towards the click, to a quarter degree
+        let want = (twenty.y / 2.0 - bull.y).atan2(twenty.x / 2.0 - bull.x);
+        let (mut rho, mut best_diff) = (0.0, f64::INFINITY);
+        let mut r = 0.0;
+        while r < 2.0 * PI {
+            let q = apply(&turned(r), Pt::new(0.0, 0.78));
+            let d = angle_apart((q.y - bull.y).atan2(q.x - bull.x), want);
+            if d < best_diff {
+                (rho, best_diff) = (r, d);
+            }
+            r += PI / 720.0;
         }
-        r += PI / 720.0;
-    }
-    // Then the beds' own pattern: the click is somewhere on the 20's bed, so within half a
-    // segment of where the beds' colours line up best
-    let (rho, dark) = align_beds(small, &turned, rho);
-    if !dark {
-        return Err("the clicked bed isn't dark, and the 20's is: click the 20".into());
-    }
-    let h0 = mul(&[2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0], &turned(rho));
-    let fit = refine(img, &h0, rings)?;
-    if fit.error_px > MAX_AUTO_ERROR_PX || fit.points < MIN_AUTO_POINTS {
-        return Err(format!("the board fits poorly ({} edges, {:.2} px off): calibrate by hand", fit.points, fit.error_px));
-    }
+        // Then the beds' own pattern: the click is somewhere on the 20's bed, so within half a
+        // segment of where the beds' colours line up best
+        let (rho, dark) = align_beds(small, turned, rho);
+        if !dark {
+            return Err("the clicked bed isn't dark, and the 20's is: click the 20".into());
+        }
+        Ok(rho)
+    })?;
     // The click must be on the 20's bed of what was found (a click off the board still gives a rotation)
     let p = apply(&inverse(&fit.homography).ok_or(DEGENERATE)?, Pt::new(twenty.x, twenty.y));
     let r = p.x.hypot(p.y);
@@ -73,9 +71,71 @@ pub fn auto_calibrate(img: Gray, twenty: ImagePoint, rings: &Rings) -> Result<Fi
     Ok(fit)
 }
 
+/// A camera's calibration found in img as `auto_calibrate` finds it, but with no click: the 20 is
+/// the dark bed in the direction (from the bull) where previous, an earlier calibration of the
+/// same camera, had it. The camera may have moved since; a board that looks turned by more than
+/// `MAX_TURN` is refused, as the dark bed meant can't be told for sure.
+pub fn from_previous(img: Gray, previous: &H, rings: &Rings) -> Result<Fit, String> {
+    let (b0, t0) = (apply(previous, Pt::new(0.0, 0.0)), apply(previous, Pt::new(0.0, 0.78)));
+    let want = (t0.y - b0.y).atan2(t0.x - b0.x);
+    if !want.is_finite() || inverse(previous).is_none() {
+        return Err("the previous calibration isn't a view of the board".into());
+    }
+    // The board up to two segments: its +y on some dark bed
+    let fit = locate(img, rings, |small, _, turned| {
+        let (rho, dark) = align_beds(small, turned, 0.0);
+        Ok(if dark { rho } else { rho + 2.0 * HALF })
+    })?;
+    let h = fit.homography;
+    let bull = apply(&h, Pt::new(0.0, 0.0));
+    // The board angle (clockwise from h's +y) that h shows in the direction of the old 20
+    let (mut phi, mut best_diff) = (0.0, f64::INFINITY);
+    for k in 0..7200 {
+        let a = k as f64 * 2.0 * PI / 7200.0;
+        let q = apply(&h, Pt::new(0.78 * a.sin(), 0.78 * a.cos()));
+        let d = angle_apart((q.y - bull.y).atan2(q.x - bull.x), want);
+        if d < best_diff {
+            (phi, best_diff) = (a, d);
+        }
+    }
+    let dark_apart = 4.0 * HALF;
+    let nearest = (phi / dark_apart).round() * dark_apart;
+    let turn = phi - nearest;
+    if turn.abs() > MAX_TURN {
+        let off = turn.to_degrees().abs();
+        return Err(format!("the board looks turned since the last calibration (its 20 now {off:.0}° off a dark bed, 9° allowed): click the 20"));
+    }
+    // h turned so its +y is the dark bed `nearest` clockwise
+    let r = [nearest.cos(), nearest.sin(), 0.0, -nearest.sin(), nearest.cos(), 0.0, 0.0, 0.0, 1.0];
+    Ok(Fit { homography: mul(&h, &r), ..fit }) // the fit's edges don't change: the board's are two-segment symmetric
+}
+
+/// The board found in img and fitted to its edges, turned by rotation: given the half-size image,
+/// the bull in it and the board's view turned by any angle, how far to turn it.
+fn locate(img: Gray, rings: &Rings, rotation: impl FnOnce(Gray, Pt, &dyn Fn(f64) -> H) -> Result<f64, String>) -> Result<Fit, String> {
+    let pix = halve(img);
+    let small = Gray { width: img.width / 2, height: img.height / 2, pix: &pix };
+    let bull = find_bull(small)?;
+    let view = fit_view(small, bull)?;
+    let turned = |r: f64| mul(&view, &[r.cos(), -r.sin(), 0.0, r.sin(), r.cos(), 0.0, 0.0, 0.0, 1.0]);
+    let rho = rotation(small, bull, &turned)?;
+    let h0 = mul(&[2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0], &turned(rho));
+    let fit = refine(img, &h0, rings)?;
+    if fit.error_px > MAX_AUTO_ERROR_PX || fit.points < MIN_AUTO_POINTS {
+        return Err(format!("the board fits poorly ({} edges, {:.2} px off): calibrate by hand", fit.points, fit.error_px));
+    }
+    Ok(fit)
+}
+
+/// How far apart two angles are, in [0, π].
+fn angle_apart(a: f64, b: f64) -> f64 {
+    let d = a - b;
+    (d - (d / (2.0 * PI)).round() * 2.0 * PI).abs()
+}
+
 /// The rotation within half a segment of rho at which the beds' alternating colours part most
 /// (the darker beds' mean apart from the lighter ones'), and whether the 20's bed is the darker kind.
-fn align_beds(img: Gray, turned: &impl Fn(f64) -> H, rho: f64) -> (f64, bool) {
+fn align_beds(img: Gray, turned: &dyn Fn(f64) -> H, rho: f64) -> (f64, bool) {
     let (mut best, mut best_sep, mut dark) = (rho, -1.0, false);
     let mut r = rho - HALF;
     while r <= rho + HALF {
@@ -324,6 +384,53 @@ mod tests {
                 (Err(e), true) => failed.push(format!("{name}: {e}")),
                 (Ok(fit), false) => failed.push(format!("{name}: calibrated ({:.2} px off) where it should refuse", cam.error(&fit))),
                 (Err(e), false) => println!("{name}: refused: {e}"),
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// Calibrating again from where the last calibration had the 20, with no click: found while the
+    /// camera has moved (its view shifted) and the board looks turned by less than 9° since, and
+    /// refused past that (within and beyond ±18°) rather than risk picking another dark bed.
+    #[test]
+    fn calibrates_again_from_the_previous_calibration() {
+        let (s, squash, p, cx, cy, turn) = (300.0, 0.75, 0.2, 600.0, 360.0, 0.4);
+        let now = posed(s, squash, p, cx, cy, turn, 0.0);
+        let pix = now.render(1.0, 2.0, &mut Noise::new(77));
+        // (name, the view's shift since in px, the board's turn since in degrees, found)
+        let cases = [
+            ("unmoved", 0.0, 0.0, 0.0, true),
+            ("shifted", 70.0, -40.0, 0.0, true),
+            ("turned 5°", 0.0, 0.0, 5.0, true),
+            ("shifted and turned -6°", -50.0, 30.0, -6.0, true),
+            ("turned 15°", 0.0, 0.0, 15.0, false),
+            ("shifted and turned 20°", 40.0, 0.0, 20.0, false),
+            ("turned -25°", 0.0, 0.0, -25.0, false),
+        ];
+        let mut failed = Vec::new();
+        for (name, dx, dy, deg, ok) in cases {
+            let before = posed(s, squash, p, cx - dx, cy - dy, turn - f64::to_radians(deg), 0.0);
+            match (from_previous(now.gray(&pix), &before.board, &Rings::REGULATION), ok) {
+                (Ok(fit), true) => {
+                    let off = now.error(&fit);
+                    println!("{name}: {} edges, fit {:.2} px, worst {off:.2} px off", fit.points, fit.error_px);
+                    if off > 1.5 {
+                        failed.push(format!("{name}: {off:.2} px off"));
+                    }
+                }
+                (Err(e), true) => failed.push(format!("{name}: {e}")),
+                (Ok(fit), false) => failed.push(format!("{name}: calibrated ({:.2} px off) where it should refuse", now.error(&fit))),
+                (Err(e), false) => println!("{name}: refused: {e}"),
+            }
+        }
+        // And from each of the rig's cameras' own calibrations, every one turned differently
+        let mut rng = Noise::new(79);
+        for (i, cam) in rig(1280, 720).iter().enumerate() {
+            let pix = cam.render(1.0, 2.0, &mut rng);
+            match from_previous(cam.gray(&pix), &cam.board, &Rings::REGULATION) {
+                Ok(fit) if cam.error(&fit) <= 1.5 => {}
+                Ok(fit) => failed.push(format!("rig {i}: {:.2} px off", cam.error(&fit))),
+                Err(e) => failed.push(format!("rig {i}: {e}")),
             }
         }
         assert!(failed.is_empty(), "{failed:#?}");

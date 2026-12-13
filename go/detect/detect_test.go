@@ -186,6 +186,40 @@ func TestCalibrateFindsTheBoardFromAClickOnThe20(t *testing.T) {
 	}
 }
 
+// Each camera found again from its own earlier calibration, no click; one whose board looks turned
+// by a whole segment since is refused, not given the wrong 20.
+func TestCalibrateFindsTheBoardAgainFromThePreviousCalibration(t *testing.T) {
+	bin := binary(t)
+	homs, imgs := views()
+	var cams []CalibrateCamera
+	for i := range homs {
+		cams = append(cams, CalibrateCamera{Frame: imgs[i], Previous: &homs[i]})
+	}
+	// camera 0's calibration turned by a segment: its 20 now on the 1
+	c, s := math.Cos(-math.Pi/10), math.Sin(-math.Pi/10)
+	h := homs[0]
+	turned := [9]float64{h[0]*c + h[1]*s, -h[0]*s + h[1]*c, h[2], h[3]*c + h[4]*s, -h[3]*s + h[4]*c, h[5], h[6]*c + h[7]*s, -h[6]*s + h[7]*c, h[8]}
+	cams = append(cams, CalibrateCamera{Frame: imgs[0], Previous: &turned})
+	fits, _, err := Calibrate(bin, cams, Rings{0.037, 0.094, 0.582, 0.629, 0.953}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, h := range homs {
+		if fits[i].Error != "" {
+			t.Fatalf("camera %d: %s", i, fits[i].Error)
+		}
+		for _, p := range []Point{{0, 0}, {0.6, 0}, {0, -0.95}, {-0.7, 0.7}} {
+			got, want := apply(fits[i].Homography, p.X, p.Y), apply(h, p.X, p.Y)
+			if d := math.Hypot(got.X-want.X, got.Y-want.Y); d > 1 {
+				t.Errorf("camera %d puts %v %.2f px off", i, p, d)
+			}
+		}
+	}
+	if fits[2].Error == "" {
+		t.Error("calibrated from a calibration turned by a segment")
+	}
+}
+
 func TestCalibrateSaysWhatTheBinaryPrinted(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake binary is a shell script")

@@ -13,7 +13,8 @@ const MMPerUnit = 170.0
 
 // CameraCalibration is one camera's, as dartcade-vision fitted it: the pixels clicked for
 // CalibrationPoints and the homography fitted to them, or (Edges > 0) the click on the 20 and the
-// homography fitted to the board's edges.
+// homography fitted to the board's edges; no click when the 20 was taken from the camera's
+// calibration before.
 type CameraCalibration struct {
 	Device  string     `json:"device"` // Device.Input, so a camera moved to another port is noticed
 	Clicks  []Point    `json:"clicks"`

@@ -246,7 +246,8 @@ func TestStationPagesRecords(t *testing.T) {
 	}
 }
 
-// Auto: a click on the 20 in the camera's latest frame calibrates it and saves it; a click on the 1
+// Auto: a click on the 20 in the camera's latest frame calibrates it and saves it, and then so does
+// no click (the 20 where that calibration had it, which no click can do before); a click on the 1
 // is refused with what was found, and the calibration it had stays.
 func TestStationAutoCalibrates(t *testing.T) {
 	rc := vision.SynthRig(1280, 720)[0]
@@ -270,18 +271,54 @@ func TestStationAutoCalibrates(t *testing.T) {
 	srv := httptest.NewServer(st.Handler())
 	defer srv.Close()
 
+	noClick := func() *http.Response {
+		raw, _ := json.Marshal(map[string]any{"cam": 0})
+		res, err := http.Post(srv.URL+"/api/autocalibrate", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	if res := noClick(); res.StatusCode != http.StatusConflict {
+		t.Errorf("no click and no calibration before: %d", res.StatusCode)
+	}
 	post(t, srv.URL+"/api/autocalibrate", map[string]any{"cam": 0, "twenty": rc.Project(vision.Point{X: 0, Y: 0.78})})
 	cal, err := vision.LoadCalibration(calPath)
 	if err != nil || len(cal.Cameras) != 1 {
 		t.Fatalf("saved %+v, %v", cal, err)
 	}
 	got := cal.Cameras[0]
-	if off := errorAgainst(got.Board, rc.Project); got.Edges < 600 || off > 1.5 {
-		t.Errorf("calibrated on %d edges, %.2f px off", got.Edges, off)
+	if off := errorAgainst(got.Board, rc.Project); got.Edges < 600 || off > 1.5 || len(got.Clicks) != 1 {
+		t.Errorf("calibrated on %d edges, %.2f px off, clicks %v", got.Edges, off, got.Clicks)
+	}
+
+	// Again with no click: the 20 where that calibration had it
+	if res := noClick(); res.StatusCode != http.StatusOK {
+		t.Fatalf("no click after a calibration: %d", res.StatusCode)
+	}
+	cal, _ = vision.LoadCalibration(calPath)
+	got = cal.Cameras[0]
+	if off := errorAgainst(got.Board, rc.Project); got.Edges < 600 || off > 1.5 || len(got.Clicks) != 0 {
+		t.Errorf("calibrated again on %d edges, %.2f px off, clicks %v", got.Edges, off, got.Clicks)
+	}
+	var state struct {
+		Cams []struct {
+			Remembered bool `json:"remembered"`
+		} `json:"cams"`
+	}
+	res, err := http.Get(srv.URL + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	json.NewDecoder(res.Body).Decode(&state)
+	res.Body.Close()
+	if len(state.Cams) != 1 || !state.Cams[0].Remembered {
+		t.Errorf("state doesn't say the 20 was remembered: %+v", state)
 	}
 
 	raw, _ := json.Marshal(map[string]any{"cam": 0, "twenty": rc.Project(vision.Point{X: 0.28, Y: 0.72})})
-	res, err := http.Post(srv.URL+"/api/autocalibrate", "application/json", bytes.NewReader(raw))
+	res, err = http.Post(srv.URL+"/api/autocalibrate", "application/json", bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}

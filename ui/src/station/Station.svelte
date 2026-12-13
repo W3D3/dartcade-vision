@@ -74,6 +74,19 @@
     mode = next
   }
 
+  // Auto-calibrate: a camera calibrated before is found again with the 20 where it was, no click;
+  // otherwise, or when that's refused, the 20 is clicked
+  async function auto(cam: number) {
+    if (!station?.cams[cam]?.calibrated) {
+      startCalibration({ kind: 'twenty', cam })
+      return
+    }
+    startCalibration({ kind: 'finding', cam })
+    const r = await post('/api/autocalibrate', Anything, { cam })
+    mode = r.ok ? { kind: 'live' } : { kind: 'twenty', cam, because: refusalOf(r)?.error ?? r.error }
+    await refresh()
+  }
+
   async function pick(cam: number, p: Point) {
     if (mode.kind === 'manual' && mode.cam === cam) {
       const clicks = [...mode.clicks, p]
@@ -276,7 +289,8 @@
             : mode.kind === 'labelling'
               ? (p: Point) => pick(i, p)
               : undefined}
-          onauto={() => startCalibration({ kind: 'twenty', cam: i })}
+          onauto={() => auto(i)}
+          ontwenty={() => startCalibration({ kind: 'twenty', cam: i })}
           onmanual={() => startCalibration({ kind: 'manual', cam: i, clicks: [] })}
         />
       {/each}
