@@ -17,6 +17,7 @@ const (
 	DartDetected    = "dart.detected"
 	TakeoutStarted  = "takeout.started"
 	TakeoutFinished = "takeout.finished"
+	VisitFlagged    = "visit.flagged"  // something reached into the board mid-visit: see Flag
 	MotionChanged   = "motion.changed" // from CameraSource, when Tracker.Motion changes
 )
 
@@ -25,15 +26,22 @@ type Event struct {
 	Kind   string
 	At     time.Time
 	Visit  string        // the visit's ID, a ULID
-	Index  int           // DartDetected: the dart's place in the visit
+	Index  int           // DartDetected: the dart's place in the visit; VisitFlagged: the darts scored before it
 	Dart   Dart          // DartDetected
 	Took   time.Duration // TakeoutFinished: how long the takeout took
 	Motion Motion        // MotionChanged: what moves now
+	Flag   string        // VisitFlagged: why (FlagHand, FlagMoved)
 }
 
 // Tracker turns shots into the board's events: a dart that landed and settled, or bounced out, is
 // dart.detected (opening a visit first), a large change while a visit is open is
 // takeout.started, and the board looking empty again is takeout.finished.
+//
+// A hand that reaches in mid-visit starts a takeout too. One the board never comes out of empty
+// ends after GiveUpAfter; if the hand took no darts out (Detector.Intrusion), the visit is flagged
+// (visit.flagged: a hand, or darts that moved) before takeout.finished. A settled change that both
+// bares the board where a dart was and covers it elsewhere is a dart that moved: it is scored as
+// usual, and the visit flagged. A flag only tells: it changes no score and no visit.
 type Tracker struct {
 	det *Detector
 
@@ -73,6 +81,7 @@ type Tracker struct {
 	darts     int
 	inTakeout bool
 	takeoutAt time.Time
+	found     []*image.Gray // the board as the takeout found it
 	late      lateCams
 }
 
@@ -146,7 +155,7 @@ func (t *Tracker) Step(s Shot) []Event {
 		t.bigSince = time.Time{}
 	}
 	if !t.bigSince.IsZero() && s.At.Sub(t.bigSince) >= t.TakeoutFor && !t.visit.IsZero() && !t.inTakeout {
-		t.inTakeout, t.takeoutAt = true, s.At
+		t.inTakeout, t.takeoutAt, t.found = true, s.At, t.lastDart
 		return []Event{t.event(s, TakeoutStarted)}
 	}
 	if moved > t.MotionShare {
@@ -159,7 +168,7 @@ func (t *Tracker) Step(s Shot) []Event {
 	}
 	if t.settled {
 		if t.inTakeout && s.At.Sub(t.lastMove) >= t.GiveUpAfter {
-			return t.finishTakeout(s)
+			return t.giveUp(s)
 		}
 		if t.pre = append(t.pre, s); len(t.pre) > 2 {
 			t.pre = t.pre[len(t.pre)-2:]
@@ -203,8 +212,10 @@ func (t *Tracker) Step(s Shot) []Event {
 		}
 		return nil // in a visit: a hand resting in view, not a dart (a takeout once it lasts)
 	}
-	if t.det.Removed(t.lastDart, s.View, t.empty) { // a dart pulled out: the takeout has begun
-		t.lastDart = s.View
+	out, in := t.det.Parts(t.lastDart, s.View, t.empty)
+	shifted := !t.visit.IsZero() && out && in       // a dart in the board moved
+	if t.det.Removed(t.lastDart, s.View, t.empty) { // a dart pulled out: the takeout has begun (Intrusion judges a move that looks like one)
+		t.found, t.lastDart = t.lastDart, s.View
 		if t.visit.IsZero() {
 			return nil
 		}
@@ -232,10 +243,13 @@ func (t *Tracker) Step(s Shot) []Event {
 	if t.OnChange != nil {
 		t.OnChange(t.darts, before, s.View, tip, seen, ok, clip)
 	}
-	if !ok && found != Bounced {
-		return nil
-	}
 	var evs []Event
+	if shifted {
+		evs = append(evs, t.flag(s, FlagMoved))
+	}
+	if !ok && found != Bounced {
+		return evs
+	}
 	if t.visit.IsZero() {
 		t.visit = ulid.Make()
 		evs = append(evs, t.event(s, VisitOpened))
@@ -248,6 +262,20 @@ func (t *Tracker) Step(s Shot) []Event {
 	evs = append(evs, e)
 	t.darts++
 	return evs
+}
+
+// giveUp ends a takeout the board never came out of empty. If the hand has gone and took no darts
+// out (Detector.Intrusion), it was no takeout: the visit is flagged first. Judged only now, not when
+// the hand first leaves: a takeout half done (some darts out, the rest still in) looks like darts
+// that moved.
+func (t *Tracker) giveUp(s Shot) []Event {
+	var evs []Event
+	if t.bigSince.IsZero() {
+		if why := t.det.Intrusion(t.found, s.View, t.empty); why != "" {
+			evs = append(evs, t.flag(s, why))
+		}
+	}
+	return append(evs, t.finishTakeout(s)...)
 }
 
 // finishTakeout ends the takeout: the board as it is now is the empty board (the light may have
@@ -354,6 +382,13 @@ func (t *Tracker) Motion() Motion {
 		return MotionDart
 	}
 	return MotionStable
+}
+
+func (t *Tracker) flag(s Shot, why string) Event {
+	slog.Warn("visit flagged", "why", why, "darts", t.darts)
+	e := t.event(s, VisitFlagged)
+	e.Index, e.Flag = t.darts, why
+	return e
 }
 
 func (t *Tracker) event(s Shot, kind string) Event {

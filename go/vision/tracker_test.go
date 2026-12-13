@@ -416,3 +416,96 @@ func TestTrackerCountsABounceOut(t *testing.T) {
 		t.Errorf("events %q, want %q", got, want)
 	}
 }
+
+// cheatRig is a tracker over a synthetic board whose events are kept as text (a flag with its
+// reason and the darts scored before it), and step, which shows it n shots of views at 15 a second.
+func cheatRig(t *testing.T, seed uint64) (rig []*SynthCamera, rng *rand.Rand, kinds *[]string, step func(n int, views func() []*image.Gray)) {
+	rng = rand.New(rand.NewPCG(seed, seed+1))
+	rig = SynthRig(640, 360)
+	tr := NewTracker(newDetector(t, rig))
+	kinds = &[]string{}
+	at := time.Unix(0, 0)
+	step = func(n int, views func() []*image.Gray) {
+		for range n {
+			at = at.Add(time.Second / 15)
+			for _, e := range tr.Step(Shot{At: at, View: views()}) {
+				s := e.Kind
+				if e.Kind == VisitFlagged {
+					s += fmt.Sprintf(" %s after %d", e.Flag, e.Index)
+				}
+				*kinds = append(*kinds, s)
+			}
+		}
+	}
+	return rig, rng, kinds, step
+}
+
+func hand(rig []*SynthCamera, darts []SynthDart, rng *rand.Rand) []*image.Gray {
+	views := make([]*image.Gray, len(rig))
+	for i, c := range rig {
+		views[i] = c.RenderHand(darts, rng)
+	}
+	return views
+}
+
+// Three darts and the hand that pulls them: nothing to flag, before the takeout or after it.
+func TestTrackerFlagsNothingInACleanVisit(t *testing.T) {
+	rig, rng, kinds, step := cheatRig(t, 51)
+	a, b, c := SynthDart{Tip: Point{0.02, 0.6}}, SynthDart{Tip: Point{-0.4, -0.3}, Turn: 0.2}, SynthDart{Tip: Point{0.5, 0.2}, Turn: -0.2}
+	step(5, func() []*image.Gray { return render(rig, nil, rng) })
+	step(5, func() []*image.Gray { return render(rig, []SynthDart{a}, rng) })
+	step(5, func() []*image.Gray { return render(rig, []SynthDart{a, b}, rng) })
+	step(5, func() []*image.Gray { return render(rig, []SynthDart{a, b, c}, rng) })
+	if want := "[visit.opened dart.detected dart.detected dart.detected]"; fmt.Sprint(*kinds) != want {
+		t.Fatalf("the visit: %v, want %s", *kinds, want)
+	}
+	step(6, func() []*image.Gray { return hand(rig, []SynthDart{a, b, c}, rng) })
+	step(6, func() []*image.Gray { return hand(rig, nil, rng) })
+	step(15*5, func() []*image.Gray { return render(rig, nil, rng) })
+	if want := "[visit.opened dart.detected dart.detected dart.detected takeout.started takeout.finished]"; fmt.Sprint(*kinds) != want {
+		t.Errorf("the takeout: %v, want %s", *kinds, want)
+	}
+}
+
+// A hand reaches in after the first dart and leaves it as it was: no takeout, so the visit is
+// flagged when the takeout it started gives up.
+func TestTrackerFlagsAHandMidVisit(t *testing.T) {
+	rig, rng, kinds, step := cheatRig(t, 53)
+	a := SynthDart{Tip: Point{0.02, 0.6}}
+	step(5, func() []*image.Gray { return render(rig, nil, rng) })
+	step(5, func() []*image.Gray { return render(rig, []SynthDart{a}, rng) })
+	step(8, func() []*image.Gray { return hand(rig, []SynthDart{a}, rng) })
+	step(15*5, func() []*image.Gray { return render(rig, []SynthDart{a}, rng) })
+	if want := "[visit.opened dart.detected takeout.started visit.flagged hand after 1 takeout.finished]"; fmt.Sprint(*kinds) != want {
+		t.Errorf("events %v, want %s", *kinds, want)
+	}
+}
+
+// A hand reaches in after two darts and moves the S20 into the treble: flagged as a dart that moved.
+func TestTrackerFlagsADartMovedByHand(t *testing.T) {
+	rig, rng, kinds, step := cheatRig(t, 55)
+	s20, t20, b := SynthDart{Tip: Point{0.02, 0.4}}, SynthDart{Tip: Point{0.02, 0.6}}, SynthDart{Tip: Point{-0.4, -0.3}, Turn: 0.2}
+	step(5, func() []*image.Gray { return render(rig, nil, rng) })
+	step(5, func() []*image.Gray { return render(rig, []SynthDart{s20}, rng) })
+	step(5, func() []*image.Gray { return render(rig, []SynthDart{s20, b}, rng) })
+	step(8, func() []*image.Gray { return hand(rig, []SynthDart{b}, rng) })
+	step(15*5, func() []*image.Gray { return render(rig, []SynthDart{t20, b}, rng) })
+	if want := "[visit.opened dart.detected dart.detected takeout.started visit.flagged moved after 2 takeout.finished]"; fmt.Sprint(*kinds) != want {
+		t.Errorf("events %v, want %s", *kinds, want)
+	}
+}
+
+// A scored dart moves to another bed with no hand in view (a finger, a stick): the change both
+// bares the board where it was and covers it elsewhere. Flagged, at once or, when the change looks
+// like a dart pulled out, when the takeout it starts gives up.
+func TestTrackerFlagsADartThatMovedInOneChange(t *testing.T) {
+	rig, rng, kinds, step := cheatRig(t, 57)
+	s20, t20, b := SynthDart{Tip: Point{0.02, 0.4}}, SynthDart{Tip: Point{0.02, 0.6}}, SynthDart{Tip: Point{-0.4, -0.3}, Turn: 0.2}
+	step(5, func() []*image.Gray { return render(rig, nil, rng) })
+	step(5, func() []*image.Gray { return render(rig, []SynthDart{s20}, rng) })
+	step(5, func() []*image.Gray { return render(rig, []SynthDart{s20, b}, rng) })
+	step(15*5, func() []*image.Gray { return render(rig, []SynthDart{t20, b}, rng) })
+	if !slices.Contains(*kinds, "visit.flagged moved after 2") {
+		t.Errorf("events %v, want visit.flagged moved after 2", *kinds)
+	}
+}

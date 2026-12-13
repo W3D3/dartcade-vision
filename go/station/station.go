@@ -40,6 +40,7 @@ type Station struct {
 	det     *vision.Detector
 	log     []string
 	visit   []VisitDart            // the darts scored in the current (or, until the next first dart, the last) visit
+	flags   []VisitFlag            // and why that visit was flagged
 	lastErr atomic.Pointer[string] // written from the dataset's background writes too, so no mu
 	stepMs  float64                // how long a shot takes to process, smoothed
 	gapMs   float64                // the time between shots, smoothed: above 1000/fps the tracker falls behind
@@ -54,6 +55,13 @@ type VisitDart struct {
 	Confidence string  `json:"confidence"`
 	SpreadMM   float64 `json:"spreadMm"`
 	Labelled   bool    `json:"labelled"` // Segment and Score are a person's label
+}
+
+// VisitFlag is something that reached into the board in the visit (vision.FlagHand, FlagMoved),
+// after its first After darts.
+type VisitFlag struct {
+	Why   string `json:"why"`
+	After int    `json:"after"`
 }
 
 // visitView is the scoreboard: each dart as labelled if a person labelled it, else as detected.
@@ -145,6 +153,11 @@ func (s *Station) Run(ctx context.Context, interval time.Duration) error {
 		}
 		s.lastAt = shot.At
 		for _, e := range evs {
+			if e.Kind == vision.VisitFlagged {
+				s.flags = append(s.flags, VisitFlag{Why: e.Flag, After: e.Index})
+				s.note(fmt.Sprintf("visit flagged: %s after dart %d", e.Flag, e.Index))
+				continue
+			}
 			s.note(e.Kind)
 		}
 		s.mu.Unlock()
@@ -198,7 +211,7 @@ func (s *Station) rebuild() {
 		}
 		if found {
 			if index == 0 {
-				s.visit = nil
+				s.visit, s.flags = nil, nil
 			}
 			d := rings.DartAt(tip)
 			s.visit = append(s.visit, VisitDart{Record: rec.ID, Segment: d.Segment.Name, Score: d.Score, Confidence: got.Confidence, SpreadMM: got.SpreadMM})
@@ -350,7 +363,7 @@ func (s *Station) Handler() http.Handler {
 		}
 		rec := s.Data.Add(shot.At, index, s.homs, s.cal.Board(), before, views, nil, nil)
 		if index == 0 {
-			s.visit = nil
+			s.visit, s.flags = nil, nil
 		}
 		s.visit = append(s.visit, VisitDart{Record: rec.ID, Segment: "?"})
 		s.note(fmt.Sprintf("a missed dart added: %s", rec.ID))
@@ -366,7 +379,7 @@ func (s *Station) Handler() http.Handler {
 		if s.tracker != nil {
 			s.tracker.Reset()
 		}
-		s.visit = nil
+		s.visit, s.flags = nil, nil
 		s.note("reset: waiting for the empty board")
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -528,7 +541,7 @@ func (s *Station) state(page int, darts bool, selected string) any {
 		status, phase = s.tracker.Phase()
 	}
 	return map[string]any{
-		"cams": cams, "status": status, "phase": phase, "log": s.log, "error": s.lastError(), "visit": s.visitView(), "stepMs": s.stepMs, "gapMs": s.gapMs,
+		"cams": cams, "status": status, "phase": phase, "log": s.log, "error": s.lastError(), "visit": s.visitView(), "flags": s.flags, "stepMs": s.stepMs, "gapMs": s.gapMs,
 		"records": pageOf(all, page), "total": len(all), "page": page, "pageSize": pageSize, "latest": latest, "rings": s.cal.Board(),
 		"selected": sel, "selectedPage": selPage,
 		"targets": vision.CalibrationPoints(), "autoWarnPx": autoWarnPx,

@@ -241,6 +241,71 @@ func (d *Detector) Removed(before, after, empty []*image.Gray) bool {
 	return seen > 0 && back*2 > seen
 }
 
+// Parts tells how the dart-sized parts of the change from before to after went, in most of the
+// cameras that see one: out, some went back to how the empty board looks (something taken away);
+// in, some didn't (something put in, or moved there). A dart pulled out is out only, a dart landing
+// in only, a dart moved from one spot to another both.
+func (d *Detector) Parts(before, after, empty []*image.Gray) (out, in bool) {
+	seen, outs, ins := 0, 0, 0
+	for cam := range after {
+		smallest := minDartBlob(after[cam])
+		var o, n bool
+		for _, blob := range blobs(before[cam], after[cam], d.regionOf(cam, after[cam]), d.Threshold, 4) {
+			if len(blob) < smallest {
+				break
+			}
+			same := 0
+			for _, p := range blob {
+				i := p.Y*after[cam].Stride + p.X
+				if absDiff(after[cam].Pix[i], empty[cam].Pix[i]) <= d.Threshold {
+					same++
+				}
+			}
+			if same*10 > len(blob)*6 {
+				o = true
+			} else {
+				n = true
+			}
+		}
+		if o || n {
+			seen++
+		}
+		if o {
+			outs++
+		}
+		if n {
+			ins++
+		}
+	}
+	return outs*2 > seen, ins*2 > seen
+}
+
+// Why a visit is flagged (Event.Flag): something reached into the board mid-visit.
+const (
+	FlagHand  = "hand"  // a hand reached into the board and left without taking the darts out
+	FlagMoved = "moved" // a dart already in the board moved, or one was put in, without a throw
+)
+
+// Intrusion judges a hand that reached into the board in a visit, once it has left: found is the
+// board as the hand found it, now as it left it. "" is a takeout: the board is empty again, only
+// lost darts, or differs from the empty board less than a third as much as from the one the hand
+// found (the empty board, taken at the visit's start, drifts: a finished takeout on the owner's
+// board was 0.12 of the way; one dart of one moved is about 0.5, more darts nearer 1). Otherwise the
+// flag: FlagMoved when the darts changed, FlagHand when nothing dart-sized did.
+func (d *Detector) Intrusion(found, now, empty []*image.Gray) string {
+	if d.Empty(empty, now) {
+		return ""
+	}
+	out, in := d.Parts(found, now, empty)
+	switch {
+	case out && !in, 3*d.Changed(empty, now) < d.Changed(found, now):
+		return ""
+	case out || in:
+		return FlagMoved
+	}
+	return FlagHand
+}
+
 // Confidence levels of a scored dart.
 const (
 	Sure   = "sure"   // two or more cameras, all in its segment, within 6 mm, and clear of the bed's edges
