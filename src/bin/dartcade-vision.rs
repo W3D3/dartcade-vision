@@ -32,6 +32,8 @@
 //!   {"v": 1, "cameras": [{"width": W, "height": H, and one of
 //!                         "twenty": {..}            a click on the 20's bed: the board found from it,
 //!                         "clicks": [5 points]      clicks on the points `calibrate::click_points` names,
+//!                         "previous": [9 numbers]   an earlier calibration of the camera, which may have moved
+//!                                                   since: the board found with the 20 where that had it,
 //!                         "homography": [9 numbers] a calibration within a few pixels, fitted to the board's edges
 //!                        }, ...],
 //!    "rings": {..}, "fit_rings": true | false}
@@ -126,6 +128,12 @@ fn fit_json(f: Result<Fit, String>) -> Value {
     }
 }
 
+/// Nine numbers as a homography (one that isn't a number is NaN, which nothing fits to).
+fn homography(v: &Value) -> Option<[f64; 9]> {
+    let h = v.as_array().filter(|h| h.len() == 9)?;
+    Some(std::array::from_fn(|i| h[i].as_f64().unwrap_or(f64::NAN)))
+}
+
 /// The answer to a `calibrate` request: its first line, then the frames read from input.
 fn calibration(line: &str, input: &mut impl std::io::Read) -> Result<Value, String> {
     let req: Value = serde_json::from_str(line).map_err(|e| format!("request: {e}"))?;
@@ -154,10 +162,12 @@ fn calibration(line: &str, input: &mut impl std::io::Read) -> Result<Value, Stri
                 calibrate::auto_calibrate(*img, twenty, &rings)
             } else if let Some(clicks) = c["clicks"].as_array() {
                 calibrate::from_clicks(&clicks.iter().filter_map(point).collect::<Vec<_>>())
-            } else if let Some(h) = c["homography"].as_array().filter(|h| h.len() == 9) {
-                calibrate::refine(*img, &std::array::from_fn(|i| h[i].as_f64().unwrap_or(f64::NAN)), &rings)
+            } else if let Some(h) = homography(&c["previous"]) {
+                calibrate::from_previous(*img, &h, &rings)
+            } else if let Some(h) = homography(&c["homography"]) {
+                calibrate::refine(*img, &h, &rings)
             } else {
-                Err("no twenty, clicks or homography".into())
+                Err("no twenty, clicks, previous or homography".into())
             }
         })
         .collect();

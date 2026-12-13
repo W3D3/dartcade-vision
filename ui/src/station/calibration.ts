@@ -11,12 +11,12 @@ export const TARGETS = [
 ]
 
 // What the page is doing with the cameras: nothing, a calibration by hand (its clicks so far),
-// waiting for the click on the 20, finding the board from that click, or labelling the selected
-// record's tip. Only one at a time.
+// waiting for the click on the 20 (and why, when finding the board without one was refused),
+// finding the board, or labelling the selected record's tip. Only one at a time.
 export type Mode =
   | { kind: 'live' }
   | { kind: 'manual'; cam: number; clicks: Point[] }
-  | { kind: 'twenty'; cam: number }
+  | { kind: 'twenty'; cam: number; because?: string }
   | { kind: 'finding'; cam: number }
   | { kind: 'labelling' }
 
@@ -37,7 +37,8 @@ export function camStatus(i: number, cam: CamState, mode: Mode, outcome: Outcome
     return { tone: 'busy', title: `By hand: click ${n + 1} of ${TARGETS.length}`, detail: `Click ${TARGETS[n]}.` }
   }
   if (mode.kind === 'twenty' && mode.cam === i) {
-    return { tone: 'busy', title: 'Click the 20', detail: "With the board empty, click the middle of the 20's single bed." }
+    const click = "With the board empty, click the middle of the 20's single bed."
+    return { tone: 'busy', title: 'Click the 20', detail: mode.because ? `${mode.because}. ${click}` : click }
   }
   if (mode.kind === 'finding' && mode.cam === i) {
     return { tone: 'busy', title: 'Finding the board…', detail: 'Fitting the wires to the edges in this frame. This takes a few seconds.' }
@@ -58,6 +59,13 @@ export function camStatus(i: number, cam: CamState, mode: Mode, outcome: Outcome
       tone: 'warn',
       title: 'Loose fit',
       detail: `${error} on ${cam.edges} edges: check the rings sit on the wires and the 20 on the 20.`,
+    }
+  }
+  if (cam.remembered) {
+    return {
+      tone: 'good',
+      title: 'Calibrated again, the 20 kept',
+      detail: `${error} on ${cam.edges} edges. Check the numbers drawn sit on the board's own; if not, click the 20.`,
     }
   }
   return { tone: 'good', title: 'Calibrated automatically', detail: `${error} on ${cam.edges} edges` }

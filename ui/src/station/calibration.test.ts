@@ -13,6 +13,7 @@ const cam = (over: Partial<CamState> = {}): CamState => ({
   errorPx: 0.8,
   errorMm: 0.4,
   edges: 300,
+  remembered: false,
   ...over,
 })
 const live: Mode = { kind: 'live' }
@@ -29,6 +30,24 @@ describe('camStatus', () => {
       detail: '0.80 px · 0.4 mm on 300 edges',
     })
     expect(camStatus(0, cam({ edges: 0, errorPx: 1.5 }), live, undefined, 1)).toMatchObject({ tone: 'good', title: 'Calibrated by hand' })
+  })
+
+  it('asks to check the numbers on a calibration found again with no click', () => {
+    expect(camStatus(0, cam({ remembered: true }), live, undefined, 1)).toEqual({
+      tone: 'good',
+      title: 'Calibrated again, the 20 kept',
+      detail: "0.80 px · 0.4 mm on 300 edges. Check the numbers drawn sit on the board's own; if not, click the 20.",
+    })
+    expect(camStatus(0, cam({ remembered: true, errorPx: 1.4 }), live, undefined, 1)).toMatchObject({ tone: 'warn', title: 'Loose fit' })
+  })
+
+  it('says why the 20 must be clicked when finding it without a click was refused', () => {
+    expect(camStatus(0, cam(), { kind: 'twenty', cam: 0, because: 'the board looks turned' }, undefined, 1)).toEqual({
+      tone: 'busy',
+      title: 'Click the 20',
+      detail: "the board looks turned. With the board empty, click the middle of the 20's single bed.",
+    })
+    expect(camStatus(0, cam(), { kind: 'twenty', cam: 0 }, undefined, 1).detail).toBe("With the board empty, click the middle of the 20's single bed.")
   })
 
   it('warns about a loose automatic fit', () => {

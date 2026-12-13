@@ -66,6 +66,7 @@ const CamState = z.object({
   errorPx: z.number(),
   errorMm: z.number(),
   edges: z.number(),
+  remembered: z.boolean(), // calibrated with no click: the 20 where the calibration before had it
 })
 export type CamState = z.infer<typeof CamState>
 

@@ -258,8 +258,9 @@ func (s *Station) Handler() http.Handler {
 		writeJSON(w, s.state(max(0, page), q.Get("darts") == "1", q.Get("select")))
 	})
 	// The camera's latest frame calibrated from five clicks by hand (on vision.CalibrationPoints), or
-	// from a click on the 20's bed in the empty board. A calibration that fails is refused (422 with
-	// why and what was found) and the old one kept.
+	// from a click on the 20's bed in the empty board, or with no click from the camera's calibration
+	// so far (409 without one). A calibration that fails is refused (422 with why and what was found)
+	// and the old one kept.
 	mux.HandleFunc("POST /api/calibrate", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Cam    int            `json:"cam"`
@@ -272,14 +273,30 @@ func (s *Station) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/autocalibrate", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Cam    int          `json:"cam"`
-			Twenty vision.Point `json:"twenty"`
+			Cam    int           `json:"cam"`
+			Twenty *vision.Point `json:"twenty"`
 		}
 		if !readJSON(w, r, &body) {
 			return
 		}
-		twenty := detect.Point(body.Twenty)
-		s.calibrateOne(w, body.Cam, detect.CalibrateCamera{Twenty: &twenty}, []vision.Point{body.Twenty})
+		if body.Twenty != nil {
+			twenty := detect.Point(*body.Twenty)
+			s.calibrateOne(w, body.Cam, detect.CalibrateCamera{Twenty: &twenty}, []vision.Point{*body.Twenty})
+			return
+		}
+		if body.Cam < 0 || body.Cam >= len(s.Cams) {
+			http.Error(w, "no such camera", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		cc, ok := s.cal.For(s.Cams[body.Cam])
+		s.mu.Unlock()
+		if !ok {
+			http.Error(w, "not calibrated before: click the 20", http.StatusConflict)
+			return
+		}
+		previous := [9]float64(cc.Board)
+		s.calibrateOne(w, body.Cam, detect.CalibrateCamera{Previous: &previous}, nil)
 	})
 	// The board's rings and every camera's calibration, fitted together on the empty board
 	mux.HandleFunc("POST /api/fit-board", func(w http.ResponseWriter, _ *http.Request) {
@@ -432,7 +449,9 @@ func (s *Station) keep(w http.ResponseWriter, i int, cc vision.CameraCalibration
 	s.cal = cal
 	s.rebuild()
 	how := "by hand"
-	if cc.Edges > 0 {
+	if cc.Edges > 0 && len(cc.Clicks) == 0 {
+		how = fmt.Sprintf("automatically on %d edges, the 20 where it was", cc.Edges)
+	} else if cc.Edges > 0 {
 		how = fmt.Sprintf("automatically on %d edges", cc.Edges)
 	}
 	s.note(fmt.Sprintf("camera %d calibrated %s: %.1f px, %.1f mm", i, how, cc.ErrorPx, cc.ErrorMM))
@@ -479,7 +498,8 @@ type camState struct {
 	Homography *vision.Homography `json:"homography,omitempty"`
 	ErrorPx    float64            `json:"errorPx"`
 	ErrorMM    float64            `json:"errorMm"`
-	Edges      int                `json:"edges"` // > 0: calibrated automatically, on this many edges
+	Edges      int                `json:"edges"`      // > 0: calibrated automatically, on this many edges
+	Remembered bool               `json:"remembered"` // calibrated automatically with no click: the 20 where the one before had it
 }
 
 // autoWarnPx is the fit above which the page asks to check an automatic calibration by eye: good
@@ -501,6 +521,7 @@ func (s *Station) state(page int, darts bool, selected string) any {
 		cams[i] = camState{Name: c.Device.Name, Width: c.Size.Width, Height: c.Size.Height, Lock: s.Locks[i], Frame: img != nil, DelayMs: c.Delay().Milliseconds()}
 		if cc, ok := s.cal.For(c); ok {
 			cams[i].Calibrated, cams[i].Homography, cams[i].ErrorPx, cams[i].ErrorMM, cams[i].Edges = true, &cc.Board, cc.ErrorPx, cc.ErrorMM, cc.Edges
+			cams[i].Remembered = cc.Edges > 0 && len(cc.Clicks) == 0
 		}
 	}
 	everything := s.Data.Records()
