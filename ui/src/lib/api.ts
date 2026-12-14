@@ -79,6 +79,10 @@ const VisitDart = z.object({
 })
 export type VisitDart = z.infer<typeof VisitDart>
 
+// Something that reached into the board in the visit, after its first `after` darts
+const VisitFlag = z.object({ why: z.enum(['hand', 'moved']), after: z.number() })
+export type VisitFlag = z.infer<typeof VisitFlag>
+
 export const TrackerStatus = z.enum(['uncalibrated', 'waiting', 'ready', 'visit', 'takeout'])
 export type TrackerStatus = z.infer<typeof TrackerStatus>
 
@@ -89,6 +93,7 @@ export const StationState = z.object({
   log: list(z.string()),
   error: z.string(),
   visit: list(VisitDart),
+  flags: list(VisitFlag),
   stepMs: z.number(),
   gapMs: z.number(),
   records: list(DartRecord),
